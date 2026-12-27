@@ -3,6 +3,7 @@
 # Before running: create the two connectors in the Fly dashboard (see README §3) and grant them label $SPRITE_LABEL.
 set -euo pipefail
 cd "$(dirname "$0")"
+WITH_EMAIL=""; [ "${1:-}" = "--email" ] && WITH_EMAIL=1
 [ -f .env ] && set -a && . ./.env && set +a
 : "${FLY_ORG:?set FLY_ORG}" "${SPRITE_NAME:=perch}" "${SPRITE_LABEL:=perch}" "${TG_CONNECTOR:=tg-bot}" \
   "${OPENROUTER_CONNECTOR:=openrouter}" "${OWNER_TG_ID:?set OWNER_TG_ID}" "${MODEL:=anthropic/claude-haiku-5.5}" "${CONTEXT_WINDOW:=270000}"
@@ -10,7 +11,7 @@ cd "$(dirname "$0")"
 export SPRITE_TOKEN="$SPRITES_TOKEN"
 API=https://api.sprites.dev/v1; V="Sprites-Api-Version: 2026-12-01"; AUTH="Authorization: Bearer ${SPRITES_TOKEN:-}"
 S=(fly sprites -o "$FLY_ORG")
-X() { "${S[@]}" exec -s "$SPRITE_NAME" -- bash -lc "$1"; }
+X() { "${S[@]}" exec -s "$SPRITE_NAME" -- bash -lc "$1" </dev/null; }   # </dev/null: never let exec eat our stdin
 step() { printf '\n== %s\n' "$*"; }
 
 step "1/8 Sprite"
@@ -25,7 +26,7 @@ step "2/8 upload code"
 X 'mkdir -p /home/sprite/app/bin /home/sprite/app/client'
 for f in sprite/* bin/perch-admin client/*; do
   case "$f" in sprite/*) d="/home/sprite/app/${f#sprite/}";; *) d="/home/sprite/app/$f";; esac
-  "${S[@]}" exec -s "$SPRITE_NAME" --file "$f:$d" -- true; done
+  "${S[@]}" exec -s "$SPRITE_NAME" --file "$f:$d" -- true </dev/null; done
 
 step "3/8 install"
 X 'cd /home/sprite/app && uv venv -q --python 3.12 venv && VIRTUAL_ENV=venv uv pip install -q "nanobot-ai==0.5.1" "python-telegram-bot[webhooks]==22.8" cryptography \
@@ -67,6 +68,26 @@ if [ -n "${SPRITES_TOKEN:-}" ] && [ -z "${SKIP_ALLOWLIST:-}" ]; then
   put tg "$TGID" "{\"access_policy\":{\"sprite_labels\":[\"$SPRITE_LABEL\"],\"allowed_endpoints\":[\"/getMe\",\"/getWebhookInfo\",\"/sendMessage\",\"/sendChatAction\",\"/editMessageText\",\"/sendPhoto\",\"/sendDocument\",\"/answerCallbackQuery\",\"/getFile\",\"/setMyCommands\",\"/setMessageReaction\"]}}"
   put openrouter "$ORID" "{\"access_policy\":{\"sprite_labels\":[\"$SPRITE_LABEL\"],\"allowed_endpoints\":[\"/v1/chat/completions\",\"/v1/models\"]}}"
 else echo "skipped (SKIP_ALLOWLIST) — Perch works, but connectors stay unrestricted by path"; fi
+
+if [ -n "$WITH_EMAIL" ]; then
+  step "email (optional)"
+  # non-interactive: set GMAIL_ADDR and GMAIL_APP_PASSWORD in the environment; otherwise we ask on the terminal
+  if [ -z "${GMAIL_ADDR:-}" ]; then read -r -p "Gmail address: " GMAIL_ADDR </dev/tty; fi
+  if [ -n "${GMAIL_APP_PASSWORD:-}" ]; then GMAIL_PW="$GMAIL_APP_PASSWORD"; unset GMAIL_APP_PASSWORD
+  else read -r -s -p "Gmail app password (input hidden): " GMAIL_PW </dev/tty; echo; fi
+  [ -n "$GMAIL_ADDR" ] && [ -n "$GMAIL_PW" ] || { echo "email: address and app password are required"; exit 1; }
+  printf '%s' "${GMAIL_PW// /}" | "${S[@]}" exec -s "$SPRITE_NAME" --stdin -- sh -c 'umask 077; cat > /home/sprite/app/.gmail_app_password'
+  unset GMAIL_PW
+  X "cd /home/sprite/app && umask 077 && printf '%s' '$GMAIL_ADDR' > .gmail_addr && venv/bin/python - <<'PY'
+import json, os
+cfg_p = os.path.expanduser('~/.nanobot/config.json'); cfg = json.load(open(cfg_p))
+tpl = open('email.template.json').read().replace('__GMAIL_ADDR__', open('.gmail_addr').read().strip())
+cfg.setdefault('channels', {})['email'] = json.loads(tpl)
+json.dump(cfg, open(cfg_p, 'w'), indent=2)
+PY
+sprite-env services restart tg"
+  echo "email channel on: IMAP/SMTP via Gmail; outgoing mail is always shown to you as a Telegram draft first"
+fi
 
 step "checks"
 sleep 5   # let services bind their ports

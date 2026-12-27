@@ -1,0 +1,26 @@
+{
+  "enabled": true,
+  "consentGranted": true,
+  "imapHost": "imap.gmail.com",
+  "imapPort": 993,
+  "imapUseSsl": true,
+  "imapUsername": "__GMAIL_ADDR__",
+  "imapPassword": "${GMAIL_APP_PASSWORD}",
+  "smtpHost": "smtp.gmail.com",
+  "smtpPort": 465,
+  "smtpUseSsl": true,
+  "smtpUseTls": false,
+  "smtpUsername": "__GMAIL_ADDR__",
+  "smtpPassword": "${GMAIL_APP_PASSWORD}",
+  "fromAddress": "__GMAIL_ADDR__",
+  "allowFrom": [
+    "__GMAIL_ADDR__"
+  ],
+  "autoReplyEnabled": false,
+  "markSeen": false,
+  "pollIntervalSeconds": 300,
+  "trustedAuthservIds": [
+    "mx.google.com"
+  ]
+}
+ 
