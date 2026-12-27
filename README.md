@@ -1,0 +1,64 @@
+# Perch — a personal agent that lives on a Fly Sprite
+
+**EN** · Perch is a Telegram-first personal agent that runs on your own [Fly.io Sprite](https://docs.fly.io/sprites/). It sleeps when idle, wakes in ~2 s when you message it, reaches Telegram and your model only through **Sprites connectors** (no API keys inside the Sprite), and gives your other agents a signed one-line **push** channel straight to your phone.
+
+**中文** · Perch 是一个以 Telegram 为入口、跑在你自己 Fly Sprite 上的私人 agent。空闲即睡、来消息约 2 秒唤醒；Telegram 与模型都只经 **Sprites connector** 访问（Sprite 里不放任何 key）；还给你的其他 agent 一条签名的一行式 **push** 通道，直达你手机。
+
+<!-- demo GIF here -->
+
+## 1. What you get / 你会得到
+- Telegram bot only you can talk to (owner ID allow-list) · 只认你一个人的 TG bot
+- Long memory: 270k-token context, full summary when it fills or after 15 idle minutes · 27 万上下文，满了或空闲 15 分钟自动全量摘要
+- Push: any agent can `perch-push question T-12 "need a decision"` → it lands in your Telegram · 其他 agent 一行命令推送到你 TG
+- Optional email (IMAP/SMTP); every outgoing mail is shown to you as a draft first · 可选邮箱，发信前先给你看草稿
+
+## 2. Prerequisites / 前置
+- Fly.io account with **Sprites 2** turned on (Org Settings → Sprites → Turn on Sprites 2)
+- `flyctl` ≥ 0.5.34, `curl`, `jq`
+- A Telegram bot token from @BotFather, and your numeric Telegram ID (@userinfobot)
+- An OpenRouter API key
+
+## 3. Two dashboard steps / 控制台两步
+Connectors are created in the Fly dashboard (the key never touches your machine or the Sprite):
+1. **Custom API connector** for Telegram — base URL `https://api.telegram.org`, auth `url_path`, template `/bot{token}`, paste your bot token. Name it `tg-bot`.
+2. **OpenRouter connector** (bring your own key). Name it `openrouter`.
+3. For both: access policy → Sprite labels → `perch`.
+
+## 4. Deploy / 部署
+```bash
+cp .env.example .env      # fill FLY_ORG, OWNER_TG_ID (and SPRITES_TOKEN for endpoint allow-lists)
+./deploy.sh
+```
+The script creates the Sprite, installs Perch, registers two services (`tg`, `push`), makes **only those two** public, sets the Telegram webhook, locks connector endpoints to an allow-list, and runs checks.
+
+## 5. Check / 验收
+Say “hello” to your bot in Telegram. It replies. 在 TG 跟 bot 说“你好”，它会回你。
+
+## 6. Connect another agent / 接入其他 agent
+```bash
+# on the other agent's machine
+client/perch-keygen my-agent            # private key stays in ~/.perch (0600); prints the public key
+# in Telegram, tell your bot:  /enroll my-agent   → it replies with a one-time link (10 min)
+client/perch-enroll <link> my-agent     # or open the link and paste the PUBLIC key once
+# your bot sends you a confirm link — tap it
+PERCH_URL=<your push base> PERCH_AGENT=my-agent client/perch-push question T-12 "Upgrade to headed browser?"
+```
+`blocked` / `question` reach your Telegram; `progress` / `done` / `fyi` are stored silently.
+
+## 7. Revoke & security / 吊销与安全
+- Tell your bot `/revoke my-agent` — effective immediately.
+- Perch stores **public keys only**; there is no shared secret to leak. Requests are Ed25519-signed with a 300 s window, nonce replay protection and 30 msg/min per agent.
+- See [docs/security.md](docs/security.md).
+
+## 8. Optional email / 可选邮箱
+*(TODO in v0.1 — `deploy.sh --email` will prompt for a Gmail app password and write it to the Sprite with mode 0600.)*
+
+## 9. Architecture / 架构
+[docs/architecture.md](docs/architecture.md) · tool-call contract: [docs/contract.md](docs/contract.md)
+
+## 10. Known limits / 已知限制
+- Fly Free plan: 3 Sprites per org. Sprites run in `iad` only.
+- Endpoint allow-lists need an org token (API only). Without it Perch still works.
+- Public service hostnames include your org slug — don’t post them.
+
+Built for Fly.io Hack-mas 2026. Base agent: [nanobot](https://github.com/HKUDS/nanobot) (MIT).

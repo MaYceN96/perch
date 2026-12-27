@@ -1,0 +1,9 @@
+#!/bin/sh
+# Sprite 内使用（nanobot 可调用）：perch-admin enroll <名> | revoke <名> | agents
+P="${PORT:-8082}"
+case "$1" in
+  agents) D='{"op":"agents"}';;
+  enroll|revoke) [ -n "$2" ] || { echo "usage: perch-admin $1 <name>" >&2; exit 2; }; D="{\"op\":\"$1\",\"name\":\"$2\"}";;
+  *) echo "usage: perch-admin enroll|revoke <name> | agents" >&2; exit 2;;
+esac
+curl -sS --noproxy '*' -X POST "http://127.0.0.1:$P/admin" -H 'Content-Type: application/json' -d "$D"; echo

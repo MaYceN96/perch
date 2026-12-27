@@ -1,0 +1,43 @@
+{
+  "agents": {
+    "defaults": {
+      "provider": "openrouter",
+      "model": "__MODEL__",
+      "dream": {
+        "enabled": false
+      },
+      "context_window_tokens": __CTX__,
+      "max_tokens": 8192
+    }
+  },
+  "providers": {
+    "openrouter": {
+      "apiBase": "__OR_GW__",
+      "apiKey": "placeholder-gateway-injects-key"
+    }
+  },
+  "gateway": {
+    "host": "127.0.0.1",
+    "port": 18790,
+    "heartbeat": {
+      "enabled": false
+    }
+  },
+  "channels": {
+    "telegram": {
+      "enabled": true,
+      "token": "0:placeholder",
+      "mode": "webhook",
+      "allowFrom": [
+        "__OWNER__"
+      ],
+      "webhookUrl": "__TG_URL__",
+      "webhookListenHost": "0.0.0.0",
+      "webhookListenPort": 8081,
+      "webhookPath": "/telegram",
+      "webhookSecretToken": "${TG_WEBHOOK_SECRET}",
+      "webhookMaxConnections": 4
+    }
+  }
+}
+ 

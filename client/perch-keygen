@@ -1,0 +1,8 @@
+#!/bin/sh
+# 用法：perch-keygen <agent名>  → ~/.perch/<名>.key（私钥 0600）与 ~/.perch/<名>.pub（公钥，可公开）
+set -e; N="$1"; [ -n "$N" ] || { echo "usage: perch-keygen <name>" >&2; exit 2; }
+D="$HOME/.perch"; umask 077; mkdir -p "$D"
+[ -e "$D/$N.key" ] && { echo "exists: $D/$N.key" >&2; exit 1; }
+openssl genpkey -algorithm ed25519 -out "$D/$N.key"
+openssl pkey -in "$D/$N.key" -pubout -out "$D/$N.pub"; chmod 644 "$D/$N.pub"
+echo "公钥（可以公开，贴进 enrollment 页或交给登记人）："; cat "$D/$N.pub"

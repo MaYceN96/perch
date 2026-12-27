@@ -1,0 +1,11 @@
+#!/bin/sh
+# 用法：PERCH_URL=https://push--…sprites.app PERCH_AGENT=<名> perch-push <kind> <task|-> "<text>" [ref]
+set -e; : "${PERCH_URL:?}" "${PERCH_AGENT:?}"; KEY="${PERCH_KEY:-$HOME/.perch/$PERCH_AGENT.key}"
+T="$2"; [ "$T" = "-" ] && T=""
+BODY=$(python3 -c 'import json,sys;a=sys.argv;print(json.dumps({k:v for k,v in {"kind":a[1],"task":a[2] or None,"text":a[3],"ref":(a[4] if len(a)>4 else None)}.items() if v},ensure_ascii=False))' "$1" "$T" "$3" ${4:+"$4"})
+TS=$(date +%s); NONCE=$(openssl rand -hex 16)
+H=$(printf '%s' "$BODY" | openssl dgst -sha256 -r | cut -d' ' -f1)
+TMP=$(mktemp); printf '%s\n%s\n%s' "$TS" "$NONCE" "$H" > "$TMP"
+SIG=$(openssl pkeyutl -sign -inkey "$KEY" -rawin -in "$TMP" | base64 | tr -d '\n'); rm -f "$TMP"
+curl -sS -X POST "${PERCH_URL%/}/push" -H "X-Push-Agent: $PERCH_AGENT" -H "X-Push-Ts: $TS" -H "X-Push-Nonce: $NONCE" \
+  -H "X-Push-Sig: $SIG" -H 'Content-Type: application/json' --data-binary "$BODY"; echo

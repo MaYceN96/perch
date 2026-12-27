@@ -1,0 +1,6 @@
+#!/bin/sh
+# 用法：perch-enroll <enrollment 链接> <agent名>   —— 自动把 ~/.perch/<名>.pub 提交到一次性登记页（0 次粘贴）
+set -e; URL="$1"; N="$2"; [ -n "$URL" ] && [ -n "$N" ] || { echo "usage: perch-enroll <url> <name>" >&2; exit 2; }
+PUB="$HOME/.perch/$N.pub"; [ -f "$PUB" ] || { echo "no $PUB — run perch-keygen $N first" >&2; exit 1; }
+code=$(curl -sS -o /dev/null -w '%{http_code}' --data-urlencode "pub@$PUB" "$URL")
+case "$code" in 200) echo "submitted. Ask the owner to confirm in Telegram.";; 410) echo "link expired or used" >&2; exit 1;; *) echo "HTTP $code" >&2; exit 1;; esac
