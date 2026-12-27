@@ -1,10 +1,12 @@
 # Perch — a personal agent that lives on a Fly Sprite
 
+[![repo](https://img.shields.io/badge/github-MaYceN96%2Fperch-black?logo=github)](https://github.com/MaYceN96/perch) [![license](https://img.shields.io/badge/license-MIT-blue)](LICENSE) ![runs on](https://img.shields.io/badge/runs%20on-Fly%20Sprites%202-8b5cf6)
+
 **EN** · Perch is a Telegram-first personal agent that runs on your own [Fly.io Sprite](https://docs.fly.io/sprites/). It sleeps when idle, wakes in ~2 s when you message it, reaches Telegram and your model only through **Sprites connectors** (no API keys inside the Sprite), and gives your other agents a signed one-line **push** channel straight to your phone.
 
 **中文** · Perch 是一个以 Telegram 为入口、跑在你自己 Fly Sprite 上的私人 agent。空闲即睡、来消息约 2 秒唤醒；Telegram 与模型都只经 **Sprites connector** 访问（Sprite 里不放任何 key）；还给你的其他 agent 一条签名的一行式 **push** 通道，直达你手机。
 
-<!-- demo GIF here -->
+<!-- demo GIF here: docs/demo.gif (TG “hello” → reply → /enroll → perch-push question → lands in Telegram) -->
 
 ## 1. What you get / 你会得到
 - Telegram bot only you can talk to (owner ID allow-list) · 只认你一个人的 TG bot
@@ -56,7 +58,12 @@ PERCH_URL=<your push base> PERCH_AGENT=my-agent client/perch-push question T-12 
 ## 9. Architecture / 架构
 [docs/architecture.md](docs/architecture.md) · tool-call contract: [docs/contract.md](docs/contract.md)
 
-## 10. Known limits / 已知限制
+## 10. What has been verified / 已验证范围
+- `deploy.sh` v0.1.3 was run exactly as written in §4 on a fresh Sprite (exit 0): Sprite create, upload, install, connectors, services, public URLs, and all checks (`getMe` 200, public `tg` without secret 403, public `/admin` 403); a forged Telegram update completed a model turn; a pending push agent was refused (401).
+- Steps 7 (setWebhook) and 8 (allow-lists) were **skipped** in that run because the test shared a live bot and its connectors; the same commands were verified separately on the live bot (setWebhook ok; allow-list: `getMe` 200, `deleteWebhook` 403).
+- `--email` is not implemented yet.
+
+## 11. Known limits / 已知限制
 - Fly Free plan: 3 Sprites per org. Sprites run in `iad` only.
 - Endpoint allow-lists need an org token (API only). Without it Perch still works.
 - Public service hostnames include your org slug — don’t post them.
