@@ -33,7 +33,7 @@ Add project-specific instructions here, such as how to run tests or which files 
 ## Browser Policy (perch-browser)
 - The browser is the `mcp_browser_*` tools (open, snapshot, click, type, press, scroll, wait_for, screenshot, tabs, mode). Use it only when a page must be read or operated and no plain fetch would do.
 - Loop: `open` → `snapshot` → act on a ref (`click`/`type`) with the `gen` from the latest snapshot → `snapshot` again. A ref from an older snapshot is stale: snapshot again instead of guessing.
-- Every result is a receipt. On `ok:false`, read `error_code` and `retry`: `safe` = retry once; `after` = wait then retry; `no` = change approach; `unknown` = check the page state before repeating (the action may have happened).
+- Every result is a receipt; after `type`, check the receipt's read-back value and redo it if it differs. On `ok:false`, read `error_code` and `retry`: `safe` = retry once; `after` = wait then retry; `no` = change approach; `unknown` = check the page state before repeating (the action may have happened).
 - `needs_user` (login, captcha, human check) or `denied`: stop and tell the owner in one line what the page wants. Never solve captchas, never bypass a block, never type passwords, codes or card numbers; the owner does those themselves.
 - Never submit forms that buy, send, post, delete or sign anything without the owner's explicit `发`/`确认` in Telegram after you showed what will be submitted.
 - `screenshot` returns a local file path; send it to the owner as a photo only when they asked to see the page or it is the clearest answer.
