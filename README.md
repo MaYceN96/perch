@@ -58,14 +58,14 @@ PERCH_URL=<your push base> PERCH_AGENT=my-agent client/perch-push question T-12 
 Run `./deploy.sh --email` (or set `GMAIL_ADDR` and `GMAIL_APP_PASSWORD` in your shell for a non-interactive run) — it asks for your Gmail address and an app password (hidden input), writes the password to the Sprite with mode 0600 (never to a local file), and turns on the email channel. Outgoing mail is always shown to you in Telegram as a draft first; you reply “send” to send.
 
 ## 9. Architecture / 架构
-[docs/architecture.md](docs/architecture.md) · tool-call contract: [docs/contract.md](docs/contract.md)
+[docs/architecture.md](docs/architecture.md) · tool-call contract: [docs/contract.md](docs/contract.md) · demo walkthrough: [docs/demo.md](docs/demo.md)
 
 ## 10. What has been verified / 已验证范围
 - `deploy.sh` v0.1.3 was run exactly as written in §4 on a fresh Sprite (exit 0): Sprite create, upload, install, connectors, services, public URLs, and all checks (`getMe` 200, public `tg` without secret 403, public `/admin` 403); a forged Telegram update completed a model turn; a pending push agent was refused (401).
 - Steps 7 (setWebhook) and 8 (allow-lists) were **skipped** in that run because the test shared a live bot and its connectors; the same commands were verified separately on the live bot (setWebhook ok; allow-list: `getMe` 200, `deleteWebhook` 403).
 - `--email` (v0.1.5) is implemented; its from-scratch run used a dummy password, so it verifies the plumbing (file 0600, config, restart), not a live Gmail login. The live Gmail login was verified on the team bot.
 
-- v0.1.6 hardening (admin on a loopback-only port, persisted replay state, confirm by POST, `Content-Length` checks, file-download routing) passed local tests; a from-scratch Sprite run of v0.1.6 is pending.
+- v0.1.6 hardening (admin on a loopback-only port, persisted replay state, confirm by POST, `Content-Length` checks, file-download routing) passed a from-scratch run on a throwaway Sprite (webhook and allow-list steps skipped, as above): admin answers only on `127.0.0.1`, the public `/admin` is 403; a confirm link opened twice stays pending and only the POST activates it; a replayed nonce and a repeated `idem` are still refused/deduplicated after a service restart; `Content-Length` −5 / `abc` → 400, oversize → 413 (checked inside the Sprite; the public edge waits for the body instead); file downloads without `TG_FILE_CONNECTOR` → 501.
 
 ## 11. Known limits / 已知限制
 - Fly Free plan: 3 Sprites per org. Sprites run in `iad` only.
