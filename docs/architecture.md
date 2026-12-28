@@ -20,3 +20,9 @@
 - The same `perch-memory` MCP server (one SQLite file on the Sprite's disk) now also holds the owner's **task board** (`task_add / task_update / task_list / task_get`, statuses open·doing·blocked·done·dropped, every change logged) and a **relationship graph** (`relate / unrelate / graph`: people, projects, orgs, places and how they connect). Task `subject` and memory `subject` name the same graph entities, so "what is 凛凛 involved in" joins edges, open tasks and memories in one call.
 - Open tasks are mirrored into the resident block of `MEMORY.md`, so the agent sees what is pending in every conversation without a tool call.
 - **Patrol** (`perch_patrol.py`) runs as a Sprite Automation (`deploy.sh --patrol`, saved paused, default 09:00 and 21:00 Asia/Shanghai). It reads the board directly (no LLM), and sends the owner at most one short Telegram message about overdue, due-today, blocked or stale tasks, at most once per day for the same set. The owner answers the bot ("T3 做完了") and the agent updates the board.
+
+## Browser (v0.1.9)
+
+- `perch-browser` is a stdio MCP server (`sprite/perch_browser.py`, 11 tools: open/snapshot/click/click_at/type/press/scroll/wait_for/screenshot/tabs/mode) registered as `tools.mcpServers.browser`, only when deployed with `--browser`.
+- One lazily-started Chromium shares a persistent profile on the Sprite's disk (`~/data/browser/profile`); headed mode uses Xvfb. Every action returns a receipt with `error_code`/`retry`; stale refs, blocked pages and human checks stop the action instead of guessing or bypassing.
+- The browser holds no API key; screenshots stay as local files and are returned by path.

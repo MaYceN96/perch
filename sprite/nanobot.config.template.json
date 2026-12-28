@@ -33,6 +33,15 @@
           "PERCH_MEMORY_MIRROR": "/home/sprite/.nanobot/workspace/memory/MEMORY.md"
         },
         "toolTimeout": 20
+      },
+      "browser": {
+        "command": "/home/sprite/app/venv/bin/python",
+        "args": ["/home/sprite/app/perch_browser.py"],
+        "env": {
+          "PERCH_BROWSER_PROFILE": "/home/sprite/data/browser/profile",
+          "PERCH_BROWSER_SHOTS": "/home/sprite/data/browser/shots"
+        },
+        "toolTimeout": 45
       }
     }
   },

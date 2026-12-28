@@ -3,8 +3,8 @@
 # Before running: create the two connectors in the Fly dashboard (see README §3) and grant them label $SPRITE_LABEL.
 set -euo pipefail
 cd "$(dirname "$0")"
-WITH_EMAIL=""; WITH_PATROL=""
-for a in "$@"; do case "$a" in --email) WITH_EMAIL=1;; --patrol) WITH_PATROL=1;; *) echo "unknown option $a (use --email, --patrol)"; exit 2;; esac; done
+WITH_EMAIL=""; WITH_PATROL=""; WITH_BROWSER=""
+for a in "$@"; do case "$a" in --email) WITH_EMAIL=1;; --patrol) WITH_PATROL=1;; --browser) WITH_BROWSER=1;; *) echo "unknown option $a (use --email, --patrol, --browser)"; exit 2;; esac; done
 [ -f .env ] && set -a && . ./.env && set +a
 : "${FLY_ORG:?set FLY_ORG}" "${SPRITE_NAME:=perch}" "${SPRITE_LABEL:=perch}" "${TG_CONNECTOR:=tg-bot}" \
   "${OPENROUTER_CONNECTOR:=openrouter}" "${OWNER_TG_ID:?set OWNER_TG_ID}" "${MODEL:=anthropic/claude-haiku-5.5}" "${CONTEXT_WINDOW:=270000}"
@@ -24,9 +24,9 @@ else echo "exists ($code)"; fi
 
 step "2/8 upload code"
 # create target dirs as the sprite user first; uploads into missing dirs would be created root-owned
-X 'mkdir -p /home/sprite/app/bin /home/sprite/app/client'
-for f in sprite/* bin/perch-admin client/*; do
-  case "$f" in sprite/*) d="/home/sprite/app/${f#sprite/}";; *) d="/home/sprite/app/$f";; esac
+X 'mkdir -p /home/sprite/app/bin /home/sprite/app/client /home/sprite/app/tests'
+for f in sprite/*.py sprite/*.json sprite/*.md bin/perch-admin client/* tests/*.py; do
+  case "$f" in sprite/*) d="/home/sprite/app/${f#sprite/}";; tests/*) d="/home/sprite/app/tests/${f#tests/}";; *) d="/home/sprite/app/$f";; esac
   "${S[@]}" exec -s "$SPRITE_NAME" --file "$f:$d" -- true </dev/null; done
 
 step "3/8 install"
@@ -94,6 +94,26 @@ json.dump(cfg, open(cfg_p, 'w'), indent=2)
 PY
 sprite-env services restart tg"
   echo "email channel on: IMAP/SMTP via Gmail; outgoing mail is always shown to you as a Telegram draft first"
+fi
+
+if [ -n "$WITH_BROWSER" ]; then
+  step "browser (optional): Playwright + Chromium, headless by default"
+  # heavy (~955 MB measured: venv 233M + Chromium 722M, a few minutes): only with --browser
+  PW_SPEC="playwright==${PLAYWRIGHT_VERSION:-1.66.1}"
+  X "sudo env DEBIAN_FRONTEND=noninteractive apt-get update -qq && sudo env DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends xvfb fonts-noto-cjk >/dev/null \
+     && cd /home/sprite/app && VIRTUAL_ENV=venv uv pip install -q \"$PW_SPEC\" \
+     && venv/bin/python -m playwright install chromium >/dev/null \
+     && sudo /home/sprite/app/venv/bin/python -m playwright install-deps chromium >/dev/null \
+     && mkdir -p ~/data/browser/profile ~/data/browser/shots && chmod 700 ~/data/browser ~/data/browser/profile ~/data/browser/shots"
+  X "cd /home/sprite/app && venv/bin/python tests/test_perch_browser.py | tail -1"
+  echo "browser on: registered as mcpServers.browser; headed mode needs Xvfb (installed on demand)"
+else
+  # keep the config valid without the browser: drop the server entry
+  X "cd /home/sprite/app && venv/bin/python - <<'PY'
+import json, os
+p = os.path.expanduser('~/.nanobot/config.json'); c = json.load(open(p))
+c.get('tools', {}).get('mcpServers', {}).pop('browser', None); json.dump(c, open(p, 'w'), indent=2)
+PY"
 fi
 
 if [ -n "$WITH_PATROL" ]; then

@@ -29,3 +29,12 @@ Add project-specific instructions here, such as how to run tests or which files 
 
 ## Patrol Messages
 - A scheduled patrol (perch_patrol.py, a Sprite Automation) may have sent the owner a message starting with `[巡查]` that lists tasks as `T<id>`. When the owner answers about one ("T3 做完了", "T2 推迟到 12-31", "T5 不做了"), update that task with `mcp_memory_task_update` and confirm in one line.
+
+## Browser Policy (perch-browser)
+- The browser is the `mcp_browser_*` tools (open, snapshot, click, type, press, scroll, wait_for, screenshot, tabs, mode). Use it only when a page must be read or operated and no plain fetch would do.
+- Loop: `open` → `snapshot` → act on a ref (`click`/`type`) with the `gen` from the latest snapshot → `snapshot` again. A ref from an older snapshot is stale: snapshot again instead of guessing.
+- Every result is a receipt. On `ok:false`, read `error_code` and `retry`: `safe` = retry once; `after` = wait then retry; `no` = change approach; `unknown` = check the page state before repeating (the action may have happened).
+- `needs_user` (login, captcha, human check) or `denied`: stop and tell the owner in one line what the page wants. Never solve captchas, never bypass a block, never type passwords, codes or card numbers; the owner does those themselves.
+- Never submit forms that buy, send, post, delete or sign anything without the owner's explicit `发`/`确认` in Telegram after you showed what will be submitted.
+- `screenshot` returns a local file path; send it to the owner as a photo only when they asked to see the page or it is the clearest answer.
+

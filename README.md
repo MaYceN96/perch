@@ -67,11 +67,15 @@ Run `./deploy.sh --email` (or set `GMAIL_ADDR` and `GMAIL_APP_PASSWORD` in your 
 
 - v0.1.6 hardening (admin on a loopback-only port, persisted replay state, confirm by POST, `Content-Length` checks, file-download routing) passed a from-scratch run on a throwaway Sprite (webhook and allow-list steps skipped, as above): admin answers only on `127.0.0.1`, the public `/admin` is 403; a confirm link opened twice stays pending and only the POST activates it; a replayed nonce and a repeated `idem` are still refused/deduplicated after a service restart; `Content-Length` −5 / `abc` → 400, oversize → 413 (checked inside the Sprite; the public edge waits for the body instead); file downloads without `TG_FILE_CONNECTOR` → 501.
 
+- Browser (v0.1.9, `--browser`): the MCP tool passed its contract tests (27/27, including the four pre-recording gate fixes and the scroll-clears-screenshot-binding fix) and a from-scratch `./deploy.sh --patrol --browser` run on a throwaway Sprite (exit 0; memory 14 + browser 11 tools registered; the agent called the browser tools directly and read a real Chinese page; a Chinese screenshot was visually reviewed). Not yet verified: driving it from a live Telegram chat — that is the first online acceptance check after upgrading a live instance.
+
 ## 11. Known limits / 已知限制
 - Fly Free plan: 3 Sprites per org. Sprites run in `iad` only.
 - Endpoint allow-lists need an org token (API only). Without it Perch still works.
 - Public service hostnames include your org slug — don’t post them.
 - v0.1.8 (memory layer + task board / relations graph + patrol, cumulative on v0.1.7) passed a from-scratch run on a throwaway Sprite (7/7 checks): memory persists across sessions and restarts, secret-looking values are refused, task and relation flows work across fresh sessions, and the patrol automation's dry-run reports overdue/blocked work without sending — the patrol is saved paused (not activated) and that from-scratch run did not touch the live instance.
 - Receiving photos/files needs an extra Custom API connector with template `/file/bot{token}` (`TG_FILE_CONNECTOR`); without it the local shim answers file downloads with a clear 501. Not yet verified against a live gateway.
+
+- `--browser` adds ~955 MB (measured: venv 233M + Chromium 722M) and a few minutes to the deploy; headed mode needs Xvfb. The agent never solves captchas or enters passwords — it stops and asks you.
 
 Built for Fly.io Hack-mas 2026. Base agent: [nanobot](https://github.com/HKUDS/nanobot) (MIT).
