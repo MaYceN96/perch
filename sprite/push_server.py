@@ -1,10 +1,13 @@
 #!/usr/bin/env python3
-"""Perch push 服务 v0.3（灵灵）：Ed25519 公钥签名。服务端只存公钥与指纹。
-- POST /push                      agent 汇报（X-Push-Agent/Ts/Nonce/Sig）
-- GET/POST /enroll/<code>         一次性登记页（10 分钟、用一次）：贴公钥
-- GET /confirm/<token>            只发到所有者 TG 的确认链接（一次性）
-- POST /admin  （仅本机回环）      {"op":"enroll"|"revoke"|"agents","name":..} 供 nanobot 的 perch-admin 调用
-沿用 v0.2.1：300 s 窗、nonce 防重放、30/min/agent、idem、jsonl 存档、blocked/question 经 tg 网关转所有者。
+"""Perch push service v0.3.1: Ed25519 public-key signatures; the server stores public keys and fingerprints only.
+Public listener (PORT, default 8082):
+- POST /push                 agent report (X-Push-Agent/Ts/Nonce/Sig)
+- GET/POST /enroll/<code>    one-time enrollment page (10 min, single use): paste a public key
+- GET /confirm/<token>       shows the fingerprint and a button; POST /confirm/<token> activates (owner-only link)
+Admin listener (ADMIN_PORT, default 8083, bound to 127.0.0.1 only):
+- POST /admin                {"op":"enroll"|"revoke"|"agents","name":..} used by perch-admin
+300 s window, nonce replay protection, 30/min/agent, idem, jsonl archive, blocked/question forwarded to the owner.
+Nonces, idems, enroll codes and confirm tokens are persisted to state.json and pruned on expiry.
 """
 import base64, hashlib, html, json, os, secrets, threading, time, urllib.request, urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -17,7 +20,8 @@ ROSTER = os.path.join(APP, "push_agents.json")
 DATA = os.environ.get("PUSH_DATA", "/home/sprite/data/push")
 PUBLIC_BASE = os.environ.get("PUBLIC_BASE", "")      # 本 service 的公网根，用于拼 enroll/confirm 链接
 TG_GW, OWNER_CHAT = os.environ.get("TG_GW"), os.environ.get("OWNER_CHAT")
-WINDOW, RATE, MAXTXT, ENROLL_TTL = 300, 30, 4000, 600
+STATE = os.path.join(DATA, "state.json")
+WINDOW, RATE, MAXTXT, ENROLL_TTL, IDEM_TTL, MAXBODY = 300, 30, 4000, 600, 86400, 64 * 1024
 KINDS = {"progress", "done", "blocked", "question", "fyi"}
 ROUTE = {"blocked": "user", "question": "user", "done": "board", "progress": "board", "fyi": "board"}
 OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))
@@ -27,6 +31,31 @@ enrolls = {}   # code -> {name, exp, used}
 confirms = {}  # token -> {name, exp}
 
 def now(): return time.time()
+
+# ---------- persisted state (caller holds lock) ----------
+def prune(t=None):
+    t = t or now()
+    for k in [k for k, v in nonces.items() if t - v > WINDOW]: del nonces[k]
+    for k in [k for k, v in idems.items() if t - v[1] > IDEM_TTL]: del idems[k]
+    for d in (enrolls, confirms):
+        for k in [k for k, v in d.items() if t > v["exp"] or v.get("used")]: del d[k]
+def save_state():
+    prune()
+    os.makedirs(DATA, exist_ok=True)
+    st = {"nonces": [[a, n, v] for (a, n), v in nonces.items()],
+          "idems": [[a, i, pid, v] for (a, i), (pid, v) in idems.items()],
+          "enrolls": enrolls, "confirms": confirms}
+    tmp = STATE + ".tmp"
+    with open(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w") as f: json.dump(st, f)
+    os.replace(tmp, STATE)
+def load_state():
+    try:
+        with open(STATE) as f: st = json.load(f)
+    except (FileNotFoundError, ValueError): return
+    nonces.update({(a, n): v for a, n, v in st.get("nonces", [])})
+    idems.update({(a, i): (pid, v) for a, i, pid, v in st.get("idems", [])})
+    enrolls.update(st.get("enrolls", {})); confirms.update(st.get("confirms", {}))
+    prune()
 def load_roster():
     try:
         with open(ROSTER) as f: return json.load(f)
@@ -78,10 +107,9 @@ def handle_push(h, body):
     except ValueError: return reject("stale_timestamp", "bad ts", 401)
     if abs(t - tsv) > WINDOW: return reject("stale_timestamp", "ts outside 300 s", 401)
     with lock:
-        for k, v in list(nonces.items()):
-            if t - v > WINDOW: del nonces[k]
+        prune(t)
         if (name, nonce) in nonces: return reject("replayed_nonce", "nonce reused", 401)
-        nonces[(name, nonce)] = t
+        nonces[(name, nonce)] = t; save_state()
         q = [x for x in hits.get(name, []) if t - x < 60]
         if len(q) >= RATE:
             hits[name] = q; return err("rate_limited", "30/min per agent", 429, int(60 - (t - q[0])) + 1)
@@ -93,9 +121,9 @@ def handle_push(h, body):
     idem = p.get("idem")
     with lock:
         if idem and (name, idem) in idems:
-            return 200, {"ok": True, "id": idems[(name, idem)], "stored": False, "dup": True, "retry_after_s": None}
+            return 200, {"ok": True, "id": idems[(name, idem)][0], "stored": False, "dup": True, "retry_after_s": None}
         pid = f"p_{time.strftime('%Y%m%dT%H%M%SZ', time.gmtime())}_{name}_{secrets.token_hex(2)}"
-        if idem: idems[(name, idem)] = pid
+        if idem: idems[(name, idem)] = (pid, t); save_state()
     rec = {"id": pid, "ts_utc": int(t), "agent": name, "sig_ok": True, "kind": p["kind"], "task": p.get("task"),
            "text": p["text"], "ref": p.get("ref"), "idem": idem, "routed": ROUTE[p["kind"]]}
     if rec["routed"] == "user":
@@ -117,7 +145,7 @@ def handle_admin(p):
         return err("invalid_args", "name: [A-Za-z0-9_-]{1,40}", 400)
     if op == "enroll":
         code = secrets.token_urlsafe(32)
-        with lock: enrolls[code] = {"name": name, "exp": now() + ENROLL_TTL, "used": False}
+        with lock: enrolls[code] = {"name": name, "exp": now() + ENROLL_TTL, "used": False}; save_state()
         audit("enroll_issued", name=name)
         return 200, {"ok": True, "url": f"{PUBLIC_BASE}/enroll/{code}", "expires_in_s": ENROLL_TTL}
     if op == "revoke":
@@ -152,14 +180,25 @@ def enroll_post(code, body):
         except Exception: return 400, form(e["name"], code, "格式不对：需要 Ed25519 公钥。")
         e["used"] = True
         r = load_roster(); r[e["name"]] = {"pub": pub, "fp": fp, "status": "pending", "since": int(now())}; save_roster(r)
-        tok = secrets.token_urlsafe(32); confirms[tok] = {"name": e["name"], "exp": now() + ENROLL_TTL}
+        tok = secrets.token_urlsafe(32); confirms[tok] = {"name": e["name"], "exp": now() + ENROLL_TTL}; save_state()
     audit("enroll_submitted", name=e["name"], fp8=fp[7:15])
     sent = tg_send(f"登记 agent「{e['name']}」，指纹 {fp[:15]}…\n是你发起的就点确认（10 分钟内有效）：\n{PUBLIC_BASE}/confirm/{tok}\n不是你就忽略，它不会生效。")
     return 200, PAGE.format(body=f"<p>已收到，指纹 <code>{fp[:15]}…</code>。等所有者在 TG 确认后生效。</p><p>({sent})</p>")
 
 def confirm_get(tok):
+    # GET never changes state (link previews / prefetchers may open it); it only shows what a tap would activate.
+    c = confirms.get(tok)
+    if not c or now() > c["exp"]: return 410, PAGE.format(body="<p>确认链接已失效。</p>")
+    ent = load_roster().get(c["name"])
+    if not ent: return 404, PAGE.format(body="<p>该 agent 已不在名册。</p>")
+    return 200, PAGE.format(body=f"""<h2>确认登记：{html.escape(c['name'])}</h2>
+<p>指纹 <code>{html.escape(ent['fp'])}</code></p><p>与 agent 那边 perch-keygen 打印的指纹一致才确认。</p>
+<form method=post action="/confirm/{html.escape(tok)}"><button>确认生效</button></form>""")
+
+def confirm_post(tok):
     with lock:
         c = confirms.pop(tok, None)
+        if c: save_state()
         if not c or now() > c["exp"]: return 410, PAGE.format(body="<p>确认链接已失效。</p>")
         r = load_roster(); ent = r.get(c["name"])
         if not ent: return 404, PAGE.format(body="<p>该 agent 已不在名册。</p>")
@@ -173,24 +212,46 @@ class H(BaseHTTPRequestHandler):
         self.send_response(status); self.send_header("Content-Type", ctype + "; charset=utf-8")
         if isinstance(payload, dict) and payload.get("retry_after_s"): self.send_header("Retry-After", str(payload["retry_after_s"]))
         self.send_header("Content-Length", str(len(data))); self.end_headers(); self.wfile.write(data)
-    def _local(self):
-        return self.client_address[0] in ("127.0.0.1", "::1") and "x-sprite-public-internet" not in {k.lower() for k in self.headers}
+    def _body(self):
+        cl = self.headers.get("Content-Length")
+        if cl is None or cl == "": return b""
+        if not cl.isdigit(): raise ValueError("bad Content-Length")
+        n = int(cl)
+        if n > MAXBODY: raise OverflowError
+        return self.rfile.read(n) if n > 0 else b""
     def do_GET(self):
         parts = self.path.split("?")[0].strip("/").split("/")
         if len(parts) == 2 and parts[0] == "enroll": return self._send(*enroll_get(parts[1]), ctype="text/html")
         if len(parts) == 2 and parts[0] == "confirm": return self._send(*confirm_get(parts[1]), ctype="text/html")
         self._send(*err("not_found", "no such path", 404))
+    def _read_or_reject(self):
+        try: return self._body()
+        except OverflowError: self.close_connection = True; self._send(*err("invalid_args", "body too large", 413))
+        except ValueError: self.close_connection = True; self._send(*err("invalid_args", "bad Content-Length", 400))
+        return None
     def do_POST(self):
-        n = int(self.headers.get("Content-Length") or 0); body = self.rfile.read(min(n, 64 * 1024))
+        body = self._read_or_reject()
+        if body is None: return
         parts = self.path.split("?")[0].strip("/").split("/")
         if parts == ["push"] or parts == [""]: return self._send(*handle_push(self.headers, body))
         if len(parts) == 2 and parts[0] == "enroll": return self._send(*enroll_post(parts[1], body), ctype="text/html")
-        if parts == ["admin"]:
-            if not self._local(): return self._send(*err("denied", "admin is loopback-only", 403))
-            try: return self._send(*handle_admin(json.loads(body or b"{}")))
-            except json.JSONDecodeError: return self._send(*err("invalid_args", "body not JSON", 400))
+        if len(parts) == 2 and parts[0] == "confirm": return self._send(*confirm_post(parts[1]), ctype="text/html")
+        if parts == ["admin"]: return self._send(*err("denied", "admin is not served on the public port", 403))
         self._send(*err("not_found", "no such path", 404))
     def log_message(self, *a): pass
 
+class AdminH(H):
+    """Served only on 127.0.0.1:ADMIN_PORT; never exposed as a Sprite service."""
+    def do_GET(self): self._send(*err("not_found", "no such path", 404))
+    def do_POST(self):
+        body = self._read_or_reject()
+        if body is None: return
+        if self.path.split("?")[0].strip("/") != "admin": return self._send(*err("not_found", "no such path", 404))
+        try: return self._send(*handle_admin(json.loads(body or b"{}")))
+        except json.JSONDecodeError: return self._send(*err("invalid_args", "body not JSON", 400))
+
 if __name__ == "__main__":
+    with lock: load_state()
+    admin = ThreadingHTTPServer(("127.0.0.1", int(os.environ.get("ADMIN_PORT", "8083"))), AdminH)
+    threading.Thread(target=admin.serve_forever, daemon=True).start()
     ThreadingHTTPServer(("0.0.0.0", int(os.environ.get("PORT", "8082"))), H).serve_forever()

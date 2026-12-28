@@ -2,6 +2,9 @@
 """Local tg-shim: forwards /bot<placeholder>/<method> to Sprite tg-bot gateway.
 
 Reads gateway URL from TG_GW (or TG_GATEWAY_BASE_URL) environment variable.
+File downloads (/file/bot<placeholder>/<file_path>) need a second Custom API connector whose
+url_path template is /file/bot{token}; set its gateway base in TG_FILE_GW. Without it the shim
+answers 501 with a clear description instead of a misleading 404.
 """
 from __future__ import annotations
 
@@ -15,6 +18,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 LISTEN_HOST = os.environ.get("TG_SHIM_HOST", "127.0.0.1")
 LISTEN_PORT = int(os.environ.get("TG_SHIM_PORT", "8090"))
 BOT_PATH_RE = re.compile(r"^/bot[^/]+/([^/?#]+)(.*)$")
+FILE_PATH_RE = re.compile(r"^/file/bot[^/]+/(.+)$")
 
 
 def _log(msg: str) -> None:
@@ -24,6 +28,7 @@ def _log(msg: str) -> None:
 class ShimHandler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
     gateway_base: str = ""
+    file_gateway_base: str = ""
 
     def log_message(self, format: str, *args) -> None:
         return
@@ -43,20 +48,29 @@ class ShimHandler(BaseHTTPRequestHandler):
             return
 
         path_only, sep, query = raw_path.partition("?")
-        m = BOT_PATH_RE.match(path_only)
-        if not m:
-            self._send_json(404, {"ok": False, "error_code": 404, "description": "tg-shim: invalid bot path"})
-            return
-
-        method_name = m.group(1)
-        rest = m.group(2)
-
-        gw = self.gateway_base.rstrip("/")
-        target_url = f"{gw}/{method_name}{rest}"
+        fm = FILE_PATH_RE.match(path_only)
+        if fm:
+            if not self.file_gateway_base:
+                self._send_json(501, {"ok": False, "error_code": 501,
+                                      "description": "tg-shim: file download needs TG_FILE_GW (connector url_path /file/bot{token})"})
+                return
+            method_name = "file"
+            target_url = f"{self.file_gateway_base.rstrip('/')}/{fm.group(1)}"
+        else:
+            m = BOT_PATH_RE.match(path_only)
+            if not m:
+                self._send_json(404, {"ok": False, "error_code": 404, "description": "tg-shim: invalid bot path"})
+                return
+            method_name = m.group(1)
+            target_url = f"{self.gateway_base.rstrip('/')}/{method_name}{m.group(2)}"
         if sep:
             target_url = f"{target_url}?{query}"
 
-        content_length = int(self.headers.get("Content-Length") or "0")
+        cl = self.headers.get("Content-Length") or "0"
+        if not cl.isdigit():
+            self._send_json(400, {"ok": False, "error_code": 400, "description": "tg-shim: bad Content-Length"})
+            return
+        content_length = int(cl)
         body = self.rfile.read(content_length) if content_length > 0 else None
 
         fwd_headers: dict[str, str] = {}
@@ -125,8 +139,11 @@ def create_server(
     if not gw:
         raise RuntimeError("TG_GW environment variable is required")
 
+    fgw = (os.environ.get("TG_FILE_GW") or "").rstrip("/")
+
     class _BoundShimHandler(ShimHandler):
         gateway_base = gw
+        file_gateway_base = fgw
 
     return ThreadingHTTPServer((host, port), _BoundShimHandler)
 

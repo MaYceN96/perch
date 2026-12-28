@@ -1,6 +1,6 @@
 #!/bin/sh
 # Sprite 内使用（nanobot 可调用）：perch-admin enroll <名> | revoke <名> | agents
-P="${PORT:-8082}"
+P="${ADMIN_PORT:-8083}"   # admin listener: 127.0.0.1 only, separate from the public push port
 case "$1" in
   agents) D='{"op":"agents"}';;
   enroll|revoke) [ -n "$2" ] || { echo "usage: perch-admin $1 <name>" >&2; exit 2; }; D="{\"op\":\"$1\",\"name\":\"$2\"}";;

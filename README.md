@@ -63,9 +63,12 @@ Run `./deploy.sh --email` (or set `GMAIL_ADDR` and `GMAIL_APP_PASSWORD` in your 
 - Steps 7 (setWebhook) and 8 (allow-lists) were **skipped** in that run because the test shared a live bot and its connectors; the same commands were verified separately on the live bot (setWebhook ok; allow-list: `getMe` 200, `deleteWebhook` 403).
 - `--email` (v0.1.5) is implemented; its from-scratch run used a dummy password, so it verifies the plumbing (file 0600, config, restart), not a live Gmail login. The live Gmail login was verified on the team bot.
 
+- v0.1.6 hardening (admin on a loopback-only port, persisted replay state, confirm by POST, `Content-Length` checks, file-download routing) passed local tests; a from-scratch Sprite run of v0.1.6 is pending.
+
 ## 11. Known limits / 已知限制
 - Fly Free plan: 3 Sprites per org. Sprites run in `iad` only.
 - Endpoint allow-lists need an org token (API only). Without it Perch still works.
 - Public service hostnames include your org slug — don’t post them.
+- Receiving photos/files needs an extra Custom API connector with template `/file/bot{token}` (`TG_FILE_CONNECTOR`); without it the local shim answers file downloads with a clear 501. Not yet verified against a live gateway.
 
 Built for Fly.io Hack-mas 2026. Base agent: [nanobot](https://github.com/HKUDS/nanobot) (MIT).

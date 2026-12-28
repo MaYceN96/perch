@@ -37,6 +37,12 @@ TG_GW=$(X "sprite-env connectors find $TG_CONNECTOR" | jq -r '.connector.gateway
 OR_GW=$(X "sprite-env connectors find $OPENROUTER_CONNECTOR" | jq -r '.connector.gateway_base_url')
 [[ "$TG_GW" == http* && "$OR_GW" == http* ]] || { echo "connector not reachable — check names and label $SPRITE_LABEL"; exit 1; }
 X "curl -fsS $TG_GW/getMe >/dev/null" && echo "telegram getMe ok"
+# optional: a second Custom API connector (url_path /file/bot{token}) lets the bot receive photos/files
+TG_FILE_ENV=""
+if [ -n "${TG_FILE_CONNECTOR:-}" ]; then
+  TG_FILE_GW=$(X "sprite-env connectors find $TG_FILE_CONNECTOR" | jq -r '.connector.gateway_base_url')
+  [[ "$TG_FILE_GW" == http* ]] && TG_FILE_ENV="--env TG_FILE_GW=$TG_FILE_GW" && echo "telegram file connector found" || echo "TG_FILE_CONNECTOR not reachable — files stay off"
+fi
 
 step "5/8 config + services"
 ORG_SLUG="${ORG_SLUG:-$FLY_ORG}"   # the slug in your *.sprites.app hostnames
@@ -47,7 +53,7 @@ X "cd /home/sprite/app && umask 077 && { [ -f .tg_webhook_secret ] || python3 -c
       nanobot.config.template.json > ~/.nanobot/config.json"
 X "cd /home/sprite/app && sed -i 's#__OWNER__#$OWNER_TG_ID#g' AGENTS.md && mkdir -p ~/.nanobot/workspace && cp AGENTS.md ~/.nanobot/workspace/AGENTS.md"
 X "cd /home/sprite/app && sprite-env services create tg --http-port 8081 --restart always \
-     --env TG_GW=$TG_GW -- /home/sprite/app/venv/bin/python /home/sprite/app/run_nanobot_tg.py"
+     --env TG_GW=$TG_GW $TG_FILE_ENV -- /home/sprite/app/venv/bin/python /home/sprite/app/run_nanobot_tg.py"
 X "cd /home/sprite/app && sprite-env services create push --http-port 8082 --restart always \
      --env TG_GW=$TG_GW --env OWNER_CHAT=$OWNER_TG_ID --env PERCH_HOME=/home/sprite/app --env PUSH_DATA=/home/sprite/data/push \
      --env PUBLIC_BASE=$PUSH_BASE -- /home/sprite/app/venv/bin/python /home/sprite/app/push_server.py"
