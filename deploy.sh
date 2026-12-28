@@ -3,7 +3,8 @@
 # Before running: create the two connectors in the Fly dashboard (see README §3) and grant them label $SPRITE_LABEL.
 set -euo pipefail
 cd "$(dirname "$0")"
-WITH_EMAIL=""; [ "${1:-}" = "--email" ] && WITH_EMAIL=1
+WITH_EMAIL=""; WITH_PATROL=""
+for a in "$@"; do case "$a" in --email) WITH_EMAIL=1;; --patrol) WITH_PATROL=1;; *) echo "unknown option $a (use --email, --patrol)"; exit 2;; esac; done
 [ -f .env ] && set -a && . ./.env && set +a
 : "${FLY_ORG:?set FLY_ORG}" "${SPRITE_NAME:=perch}" "${SPRITE_LABEL:=perch}" "${TG_CONNECTOR:=tg-bot}" \
   "${OPENROUTER_CONNECTOR:=openrouter}" "${OWNER_TG_ID:?set OWNER_TG_ID}" "${MODEL:=anthropic/claude-haiku-5.5}" "${CONTEXT_WINDOW:=270000}"
@@ -30,7 +31,7 @@ for f in sprite/* bin/perch-admin client/*; do
 
 step "3/8 install"
 X 'cd /home/sprite/app && uv venv -q --python 3.12 venv && VIRTUAL_ENV=venv uv pip install -q "nanobot-ai==0.5.1" "python-telegram-bot[webhooks]==22.8" cryptography \
-   && mkdir -p ~/.local/bin ~/data/push ~/.nanobot/workspace && install -m 755 bin/perch-admin ~/.local/bin/perch-admin'
+   && mkdir -p ~/.local/bin ~/data/push ~/data/memory ~/.nanobot/workspace/memory && install -m 755 bin/perch-admin ~/.local/bin/perch-admin'
 
 step "4/8 connectors (gateway URLs, no keys)"
 TG_GW=$(X "sprite-env connectors find $TG_CONNECTOR" | jq -r '.connector.gateway_base_url')
@@ -93,6 +94,22 @@ json.dump(cfg, open(cfg_p, 'w'), indent=2)
 PY
 sprite-env services restart tg"
   echo "email channel on: IMAP/SMTP via Gmail; outgoing mail is always shown to you as a Telegram draft first"
+fi
+
+if [ -n "$WITH_PATROL" ]; then
+  step "patrol (optional): Sprite Automation sweeping the task board"
+  # Created PAUSED: it would message the owner on Telegram. Try it, then resume:
+  #   fly sprites automations run $SPRITE_NAME patrol   (dry run first: see README)
+  #   fly sprites automations resume $SPRITE_NAME patrol
+  X "cd /home/sprite/app && umask 077 && printf '%s' '$OWNER_TG_ID' > .owner_chat"
+  PATROL_CRON="${PATROL_CRON:-0 9,21 * * *}"; PATROL_TZ="${PATROL_TZ:-Asia/Shanghai}"
+  curl -fsS -o /dev/null -w "automation patrol %{http_code}\n" -X PUT "$API/sprites/$SPRITE_NAME/automations/patrol" \
+    -H "$AUTH" -H "$V" -H 'Content-Type: application/json' -d "$(jq -nc --arg c "$PATROL_CRON" --arg tz "$PATROL_TZ" \
+    '{when:{type:"cron",expression:$c,timezone:$tz},enabled:false,
+      action:{type:"exec",after:"sleep_if_woken",timeout:120,
+        argv:["/home/sprite/app/venv/bin/python","/home/sprite/app/perch_patrol.py"]}}')"
+  X "cd /home/sprite/app && PERCH_PATROL_STATE=/tmp/patrol-dry.json venv/bin/python perch_patrol.py --dry-run"
+  echo "patrol saved paused ($PATROL_CRON $PATROL_TZ); resume it when you want Telegram nudges"
 fi
 
 step "checks"

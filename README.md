@@ -71,6 +71,7 @@ Run `./deploy.sh --email` (or set `GMAIL_ADDR` and `GMAIL_APP_PASSWORD` in your 
 - Fly Free plan: 3 Sprites per org. Sprites run in `iad` only.
 - Endpoint allow-lists need an org token (API only). Without it Perch still works.
 - Public service hostnames include your org slug — don’t post them.
+- v0.1.8 (memory layer + task board / relations graph + patrol, cumulative on v0.1.7) passed a from-scratch run on a throwaway Sprite (7/7 checks): memory persists across sessions and restarts, secret-looking values are refused, task and relation flows work across fresh sessions, and the patrol automation's dry-run reports overdue/blocked work without sending — the patrol is saved paused (not activated) and that from-scratch run did not touch the live instance.
 - Receiving photos/files needs an extra Custom API connector with template `/file/bot{token}` (`TG_FILE_CONNECTOR`); without it the local shim answers file downloads with a clear 501. Not yet verified against a live gateway.
 
 Built for Fly.io Hack-mas 2026. Base agent: [nanobot](https://github.com/HKUDS/nanobot) (MIT).

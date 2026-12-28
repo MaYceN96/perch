@@ -12,4 +12,11 @@
 ```
 - No API key lives in the Sprite: connectors inject credentials at the gateway; allow-lists restrict paths.
 - Scheduled work goes to Sprite Automations (nanobot's internal cron is disabled because it can't run while asleep).
+- Memory: perch-memory (stdio MCP server, SQLite + FTS5 trigram on the persistent disk, Chinese/English search, dedupe, supersede/forget with history, secret filter); pinned/importance-3 items are mirrored into the workspace MEMORY.md so they are in every turn.
 - Context: 270,000-token window; overflow or 15 idle minutes → full-summary checkpoint.
+
+## Task board, relationship graph and patrol (v0.1.8)
+
+- The same `perch-memory` MCP server (one SQLite file on the Sprite's disk) now also holds the owner's **task board** (`task_add / task_update / task_list / task_get`, statuses open·doing·blocked·done·dropped, every change logged) and a **relationship graph** (`relate / unrelate / graph`: people, projects, orgs, places and how they connect). Task `subject` and memory `subject` name the same graph entities, so "what is 凛凛 involved in" joins edges, open tasks and memories in one call.
+- Open tasks are mirrored into the resident block of `MEMORY.md`, so the agent sees what is pending in every conversation without a tool call.
+- **Patrol** (`perch_patrol.py`) runs as a Sprite Automation (`deploy.sh --patrol`, saved paused, default 09:00 and 21:00 Asia/Shanghai). It reads the board directly (no LLM), and sends the owner at most one short Telegram message about overdue, due-today, blocked or stale tasks, at most once per day for the same set. The owner answers the bot ("T3 做完了") and the agent updates the board.

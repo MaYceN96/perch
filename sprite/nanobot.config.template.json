@@ -23,6 +23,19 @@
       "enabled": false
     }
   },
+  "tools": {
+    "mcpServers": {
+      "memory": {
+        "command": "/home/sprite/app/venv/bin/python",
+        "args": ["/home/sprite/app/perch_memory.py"],
+        "env": {
+          "PERCH_MEMORY_DB": "/home/sprite/data/memory/memory.db",
+          "PERCH_MEMORY_MIRROR": "/home/sprite/.nanobot/workspace/memory/MEMORY.md"
+        },
+        "toolTimeout": 20
+      }
+    }
+  },
   "channels": {
     "telegram": {
       "enabled": true,
