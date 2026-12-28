@@ -6,7 +6,9 @@
 
 **中文** · Perch 是一个以 Telegram 为入口、跑在你自己 Fly Sprite 上的私人 agent。空闲即睡、来消息约 2 秒唤醒；Telegram 与模型都只经 **Sprites connector** 访问（Sprite 里不放任何 key）；还给你的其他 agent 一条签名的一行式 **push** 通道，直达你手机。
 
-<!-- demo GIF here: docs/demo.gif (TG “hello” → reply → /enroll → perch-push question → lands in Telegram) -->
+![Perch demo: hello on Telegram → reply → enroll an agent → signed push → it lands in Telegram](docs/demo.gif)
+
+*Illustrated flow (composited frames, not a screen recording). The same flow ran live on Telegram on 2026-12-27.*
 
 ## 1. What you get / 你会得到
 - Telegram bot only you can talk to (owner ID allow-list) · 只认你一个人的 TG bot
