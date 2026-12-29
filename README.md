@@ -72,6 +72,7 @@ Run `./deploy.sh --email` (or set `GMAIL_ADDR` and `GMAIL_APP_PASSWORD` in your 
 - Send gate (email): 24 tests against nanobot 0.5.1's real channel classes; a from-scratch `--email` run with a dummy password showed the gate on, no gate when email is off, refusal to start when the owner is unknown, and no sending from the CLI. Not yet verified: a real Send email tap from Telegram to a real mailbox. (The first live try showed that a typed `/send <id>` never reached the gate — Telegram marks it as a bot command, which nanobot's message handler skips; the gate now sits on the Telegram application itself and the tests drive real updates through it.)
 
 - Mail reading (`--email`, perch_mail.py): 54 tests drive the real `imaplib` client against a local IMAP server that records every command — list / search (Gmail syntax and Chinese words) / read, HTML to text, attachments by name only, and proof that only EXAMINE and BODY.PEEK reads ever reach the server. Not yet verified: a live Gmail mailbox.
+- Push into the session (perch_pushbridge.py, push v0.3.3): a verified push now also reaches Perch's own Telegram session as a system event, so the agent reads it in its conversation. 22 bridge tests on nanobot 0.5.1's real bus and `TelegramChannel.start`, and push + shim 45 (spool written only after verification, 0600, cap, switch-off, session-only mode). Not yet verified: a live push read by the model in a live chat.
 
 ## 11. Known limits / 已知限制
 - Fly Free plan: 3 Sprites per org. Sprites run in `iad` only.

@@ -146,5 +146,35 @@ recs = [json.loads(l) for f in os.listdir(ps.DATA) if not f.startswith(("audit-"
 ok("suppressed notices recorded in archive", any(r.get("notify") == "suppressed_rate" for r in recs)
    and any(r.get("notify") == "suppressed_dup" for r in recs))
 
+# session spool: every verified push is queued for Perch's own session (perch_pushbridge.py drains it)
+sp = ps.SPOOL
+files = sorted(f for f in os.listdir(sp) if f.endswith(".json"))
+ok("verified pushes are queued for the session", len(files) == len(recs) and all(r.get("session") == "queued" for r in recs))
+it = json.load(open(os.path.join(sp, files[0]), encoding="utf-8"))
+ok("spool item holds id/agent/kind/text, file is 0600", it["agent"] == "bot1" and it["kind"] in ps.KINDS and it["text"]
+   and oct(os.stat(os.path.join(sp, files[0])).st_mode & 0o777) == "0o600" and oct(os.stat(sp).st_mode & 0o777) == "0o700")
+ok("refused pushes never reach the spool", not any(json.load(open(os.path.join(sp, f)))["text"] == "old" for f in files))
+try:
+    import perch_pushbridge as pbr
+    ok("push_server's spool file names are the ones the bridge picks up", all(pbr._NAME_RE.match(f) for f in files))
+except Exception as exc:
+    print(f"SKIP bridge name check ({type(exc).__name__})")
+for f in files: os.unlink(os.path.join(sp, f))
+old_max = ps.SPOOL_MAX; ps.SPOOL_MAX = 1
+push(k2, "bot1", {"kind": "fyi", "text": "one"}); st, js = push(k2, "bot1", {"kind": "fyi", "text": "two"})
+ok("spool full: push still accepted and archived, not queued", st == 200 and js.get("stored")
+   and len([f for f in os.listdir(sp) if f.endswith(".json")]) == 1)
+ps.SPOOL_MAX = old_max
+ps.SPOOL = ""
+ok("spool can be switched off", push(k2, "bot1", {"kind": "fyi", "text": "three"})[1].get("ok") is True
+   and len([f for f in os.listdir(sp) if f.endswith(".json")]) == 1)
+ps.SPOOL = sp
+ps.DIRECT_NOTIFY = False
+sent_before = sum(1 for m, p_, b in seen if p_.endswith("/sendMessage"))
+push(k2, "bot1", {"kind": "question", "text": "session only please"})
+ok("PUSH_DIRECT_NOTIFY off: question goes to the session only", sum(1 for m, p_, b in seen if p_.endswith("/sendMessage")) == sent_before
+   and any(json.load(open(os.path.join(sp, f)))["text"] == "session only please" for f in os.listdir(sp) if f.endswith(".json")))
+ps.DIRECT_NOTIFY = True
+
 fails = [n for n, c in R if not c]
 print(f"\n{len(R) - len(fails)}/{len(R)} PASS"); sys.exit(1 if fails else 0)

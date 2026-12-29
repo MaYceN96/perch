@@ -11,6 +11,8 @@ Nonces, idems, enroll codes and confirm tokens are persisted to state.json and p
 v0.3.2: socket timeouts; rejects from unknown callers are counted, not audited one by one; re-enrolling an
 active agent keeps its current key until the owner confirms the new one; owner notifications have their own
 per-agent cap (6 / 10 min) and drop exact repeats within 10 min; the body must be a JSON object.
+v0.3.3: every verified push is also queued for Perch's own Telegram session (spool dir, see perch_pushbridge.py),
+so the agent reads it as a system event; PUSH_DIRECT_NOTIFY=0 leaves blocked/question to Perch alone.
 """
 import base64, hashlib, html, json, os, secrets, threading, time, urllib.request, urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -30,6 +32,9 @@ NOTIFY_MAX, NOTIFY_WIN = 6, 600   # owner TG messages per agent per window; exac
 UNAUTH_AUDIT_EVERY = 60           # rejects from unidentified callers are summarised at most once a minute
 KINDS = {"progress", "done", "blocked", "question", "fyi"}
 ROUTE = {"blocked": "user", "question": "user", "done": "board", "progress": "board", "fyi": "board"}
+SPOOL = os.environ.get("PUSH_SESSION_SPOOL", os.path.join(DATA, "session-inbox"))  # "" turns the session copy off
+SPOOL_MAX = 200                   # if nobody drains the spool (bridge down), stop adding instead of filling the disk
+DIRECT_NOTIFY = os.environ.get("PUSH_DIRECT_NOTIFY", "1") != "0"  # blocked/question also go straight to the owner
 OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 lock = threading.Lock()
 nonces, hits, idems = {}, {}, {}
@@ -77,6 +82,22 @@ def append(prefix, rec):
     with open(f"{DATA}/{prefix}{time.strftime('%Y-%m-%d', time.gmtime())}.jsonl", "a") as f:
         f.write(json.dumps(rec, ensure_ascii=False) + "\n")
 def audit(event, **kw): append("audit-", {"ts_utc": int(now()), "event": event, **kw})
+def spool(rec):
+    """Hand a verified push to Perch's own Telegram session: one small 0600 file per push, written atomically;
+    perch_pushbridge.py (inside the nanobot process) turns it into a channel="system" turn and removes it."""
+    if not SPOOL: return "off"
+    try:
+        os.makedirs(SPOOL, mode=0o700, exist_ok=True)
+        if sum(1 for n in os.listdir(SPOOL) if n.endswith(".json")) >= SPOOL_MAX:
+            audit("session_spool_full", id=rec["id"]); return "full"
+        item = {k: rec.get(k) for k in ("id", "ts_utc", "agent", "kind", "task", "text", "ref", "routed")}
+        tmp = os.path.join(SPOOL, f".{rec['id']}.tmp")
+        with open(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w", encoding="utf-8") as f:
+            json.dump(item, f, ensure_ascii=False)
+        os.replace(tmp, os.path.join(SPOOL, f"{rec['id']}.json"))
+        return "queued"
+    except OSError as e:
+        audit("session_spool_failed", id=rec["id"], error=type(e).__name__); return "failed"
 
 def parse_pub(text):
     t = text.strip()
@@ -154,7 +175,8 @@ def handle_push(h, body):
             gate = "suppressed_dup" if any(h == hsh for _, h in q) else ("suppressed_rate" if len(q) >= NOTIFY_MAX else None)
             if not gate: q.append((t, hsh))
             notified[name] = q
-        rec["notify"] = gate or tg_send(text)
+        rec["notify"] = gate or (tg_send(text) if DIRECT_NOTIFY else "session_only")
+    rec["session"] = spool(rec)
     append("", rec)
     with lock:
         r = load_roster()

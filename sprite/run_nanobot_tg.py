@@ -96,6 +96,23 @@ def _install_sendgate() -> None:
     print("[run_nanobot_tg] send-gate on: outgoing email waits for the owner's /send <id>", flush=True)
 
 
+def _install_pushbridge() -> None:
+    """Verified agent pushes reach Perch's own Telegram session as system events (perch_pushbridge.py)."""
+    import json
+    import perch_pushbridge
+    try:
+        with open(os.path.expanduser("~/.nanobot/config.json"), encoding="utf-8") as fh:
+            cfg = json.load(fh)
+    except Exception:
+        cfg = {}
+    owner = os.environ.get("OWNER_CHAT") or str(((cfg.get("channels", {}).get("telegram", {}) or {}).get("allowFrom") or [""])[0])
+    if not owner or owner == "*":
+        print("[run_nanobot_tg] push bridge off: owner chat unknown", flush=True)
+        return
+    perch_pushbridge.install(owner)
+    print("[run_nanobot_tg] push bridge on: verified pushes reach the owner's session as system events", flush=True)
+
+
 def _patch_cron() -> None:
     from nanobot.cron.service import CronService
 
@@ -114,6 +131,7 @@ def main() -> None:
 
     _patch_telegram()
     _install_sendgate()
+    _install_pushbridge()
     _patch_cron()
 
     from nanobot.cli.commands import app
