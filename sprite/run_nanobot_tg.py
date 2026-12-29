@@ -77,6 +77,25 @@ def _patch_telegram() -> None:
     Bot.delete_webhook = noop_delete_webhook
 
 
+def _install_sendgate() -> None:
+    """Hold every outgoing email until the owner replies /send <id> in Telegram (perch_sendgate.py)."""
+    import json
+    import perch_sendgate
+    try:
+        with open(os.path.expanduser("~/.nanobot/config.json"), encoding="utf-8") as fh:
+            cfg = json.load(fh)
+    except Exception:
+        cfg = {}
+    if not (cfg.get("channels", {}).get("email", {}) or {}).get("enabled"):
+        return
+    owner = os.environ.get("OWNER_CHAT") or str((cfg["channels"].get("telegram", {}).get("allowFrom") or [""])[0])
+    gw = os.environ.get("TG_GW") or os.environ.get("TG_GATEWAY_BASE_URL") or ""
+    if not owner or not gw:
+        raise RuntimeError("send-gate: email is enabled but the owner chat or TG_GW is unknown; refusing to start")
+    perch_sendgate.install(owner, gw)
+    print("[run_nanobot_tg] send-gate on: outgoing email waits for the owner's /send <id>", flush=True)
+
+
 def _patch_cron() -> None:
     from nanobot.cron.service import CronService
 
@@ -94,6 +113,7 @@ def main() -> None:
     shim_thread.start()
 
     _patch_telegram()
+    _install_sendgate()
     _patch_cron()
 
     from nanobot.cli.commands import app
