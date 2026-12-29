@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Perch push service v0.3.1: Ed25519 public-key signatures; the server stores public keys and fingerprints only.
+"""Perch push service v0.3.2: Ed25519 public-key signatures; the server stores public keys and fingerprints only.
 Public listener (PORT, default 8082):
 - POST /push                 agent report (X-Push-Agent/Ts/Nonce/Sig)
 - GET/POST /enroll/<code>    one-time enrollment page (10 min, single use): paste a public key
@@ -8,6 +8,9 @@ Admin listener (ADMIN_PORT, default 8083, bound to 127.0.0.1 only):
 - POST /admin                {"op":"enroll"|"revoke"|"agents","name":..} used by perch-admin
 300 s window, nonce replay protection, 30/min/agent, idem, jsonl archive, blocked/question forwarded to the owner.
 Nonces, idems, enroll codes and confirm tokens are persisted to state.json and pruned on expiry.
+v0.3.2: socket timeouts; rejects from unknown callers are counted, not audited one by one; re-enrolling an
+active agent keeps its current key until the owner confirms the new one; owner notifications have their own
+per-agent cap (6 / 10 min) and drop exact repeats within 10 min; the body must be a JSON object.
 """
 import base64, hashlib, html, json, os, secrets, threading, time, urllib.request, urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -22,11 +25,16 @@ PUBLIC_BASE = os.environ.get("PUBLIC_BASE", "")      # 本 service 的公网根�
 TG_GW, OWNER_CHAT = os.environ.get("TG_GW"), os.environ.get("OWNER_CHAT")
 STATE = os.path.join(DATA, "state.json")
 WINDOW, RATE, MAXTXT, ENROLL_TTL, IDEM_TTL, MAXBODY = 300, 30, 4000, 600, 86400, 64 * 1024
+SOCK_TIMEOUT = 15                 # seconds a client may take to send its request (slowloris guard)
+NOTIFY_MAX, NOTIFY_WIN = 6, 600   # owner TG messages per agent per window; exact repeats in the window are dropped
+UNAUTH_AUDIT_EVERY = 60           # rejects from unidentified callers are summarised at most once a minute
 KINDS = {"progress", "done", "blocked", "question", "fyi"}
 ROUTE = {"blocked": "user", "question": "user", "done": "board", "progress": "board", "fyi": "board"}
 OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 lock = threading.Lock()
 nonces, hits, idems = {}, {}, {}
+notified = {}                      # agent -> [(t, sha256(text))]
+unauth = {"n": 0, "since": 0.0, "codes": {}}
 enrolls = {}   # code -> {name, exp, used}
 confirms = {}  # token -> {name, exp}
 
@@ -96,9 +104,19 @@ def handle_push(h, body):
     t = now()
     def reject(code, msg, status, ra=None):
         audit("push_rejected", agent_claimed=name, code=code); return err(code, msg, status, ra)
-    if not all((name, ts, nonce, sig)): return reject("unauthorized", "missing X-Push headers", 401)
+    def reject_unauth(code, msg, status):
+        # Callers we cannot identify must not be able to grow the audit log: count them, write one summary a minute.
+        with lock:
+            unauth["n"] += 1; unauth["codes"][code] = unauth["codes"].get(code, 0) + 1
+            if t - unauth["since"] >= UNAUTH_AUDIT_EVERY:
+                summary = {"count": unauth["n"], "codes": dict(unauth["codes"])}
+                unauth.update(n=0, since=t, codes={})
+            else: summary = None
+        if summary: audit("push_rejected_unidentified", **summary)
+        return err(code, msg, status)
+    if not all((name, ts, nonce, sig)): return reject_unauth("unauthorized", "missing X-Push headers", 401)
     ent = load_roster().get(name)
-    if not ent or ent.get("status") != "active": return reject("unauthorized", "unknown or inactive agent", 401)
+    if not ent or ent.get("status") != "active": return reject_unauth("unauthorized", "unknown or inactive agent", 401)
     msg = f"{ts}\n{nonce}\n{hashlib.sha256(body).hexdigest()}".encode()
     try:
         Ed25519PublicKey.from_public_bytes(base64.b64decode(ent["pub"])).verify(base64.b64decode(sig), msg)
@@ -116,6 +134,7 @@ def handle_push(h, body):
         q.append(t); hits[name] = q
     try: p = json.loads(body)
     except Exception: return err("invalid_args", "body not JSON", 400)
+    if not isinstance(p, dict): return err("invalid_args", "body must be a JSON object", 400)
     if p.get("kind") not in KINDS or not isinstance(p.get("text"), str) or not p["text"] or len(p["text"]) > MAXTXT:
         return err("invalid_args", "kind/text invalid", 400)
     idem = p.get("idem")
@@ -128,7 +147,14 @@ def handle_push(h, body):
            "text": p["text"], "ref": p.get("ref"), "idem": idem, "routed": ROUTE[p["kind"]]}
     if rec["routed"] == "user":
         head = f"[{name} · {p['kind']}" + (f" · {p['task']}" if p.get("task") else "") + "]"
-        rec["notify"] = tg_send(head + "\n" + p["text"] + (f"\n{p['ref']}" if p.get("ref") else ""))
+        text = head + "\n" + p["text"] + (f"\n{p['ref']}" if p.get("ref") else "")
+        hsh = hashlib.sha256(text.encode()).hexdigest()
+        with lock:
+            q = [x for x in notified.get(name, []) if t - x[0] < NOTIFY_WIN]
+            gate = "suppressed_dup" if any(h == hsh for _, h in q) else ("suppressed_rate" if len(q) >= NOTIFY_MAX else None)
+            if not gate: q.append((t, hsh))
+            notified[name] = q
+        rec["notify"] = gate or tg_send(text)
     append("", rec)
     with lock:
         r = load_roster()
@@ -140,6 +166,7 @@ def handle_admin(p):
     op, name = p.get("op"), p.get("name")
     if op == "agents":
         return 200, {"ok": True, "agents": [{"name": n, "fp8": e["fp"][7:15], "status": e["status"],
+                     "pending_fp8": (e.get("pending") or {}).get("fp", "")[7:15] or None,
                      "last_push": e.get("last_push")} for n, e in load_roster().items()]}
     if not name or not all(c.isalnum() or c in "-_" for c in name) or len(name) > 40:
         return err("invalid_args", "name: [A-Za-z0-9_-]{1,40}", 400)
@@ -179,7 +206,13 @@ def enroll_post(code, body):
         try: pub, fp = parse_pub(pub_txt)
         except Exception: return 400, form(e["name"], code, "格式不对：需要 Ed25519 公钥。")
         e["used"] = True
-        r = load_roster(); r[e["name"]] = {"pub": pub, "fp": fp, "status": "pending", "since": int(now())}; save_roster(r)
+        r = load_roster(); cur = r.get(e["name"])
+        if cur and cur.get("status") == "active":
+            # Re-enrollment: the current key keeps working until the owner confirms the new one.
+            cur["pending"] = {"pub": pub, "fp": fp, "since": int(now())}
+        else:
+            r[e["name"]] = {"pub": pub, "fp": fp, "status": "pending", "since": int(now())}
+        save_roster(r)
         tok = secrets.token_urlsafe(32); confirms[tok] = {"name": e["name"], "exp": now() + ENROLL_TTL}; save_state()
     audit("enroll_submitted", name=e["name"], fp8=fp[7:15])
     sent = tg_send(f"登记 agent「{e['name']}」，指纹 {fp[:15]}…\n是你发起的就点确认（10 分钟内有效）：\n{PUBLIC_BASE}/confirm/{tok}\n不是你就忽略，它不会生效。")
@@ -191,8 +224,9 @@ def confirm_get(tok):
     if not c or now() > c["exp"]: return 410, PAGE.format(body="<p>确认链接已失效。</p>")
     ent = load_roster().get(c["name"])
     if not ent: return 404, PAGE.format(body="<p>该 agent 已不在名册。</p>")
+    fp = (ent.get("pending") or ent)["fp"]
     return 200, PAGE.format(body=f"""<h2>确认登记：{html.escape(c['name'])}</h2>
-<p>指纹 <code>{html.escape(ent['fp'])}</code></p><p>与 agent 那边 perch-keygen 打印的指纹一致才确认。</p>
+<p>指纹 <code>{html.escape(fp)}</code></p><p>与 agent 那边 perch-keygen 打印的指纹一致才确认。</p>
 <form method=post action="/confirm/{html.escape(tok)}"><button>确认生效</button></form>""")
 
 def confirm_post(tok):
@@ -202,11 +236,14 @@ def confirm_post(tok):
         if not c or now() > c["exp"]: return 410, PAGE.format(body="<p>确认链接已失效。</p>")
         r = load_roster(); ent = r.get(c["name"])
         if not ent: return 404, PAGE.format(body="<p>该 agent 已不在名册。</p>")
+        if ent.get("pending"):
+            pend = ent.pop("pending"); ent.update(pub=pend["pub"], fp=pend["fp"], since=pend["since"])
         ent["status"] = "active"; save_roster(r)
     audit("enroll_confirmed", name=c["name"], fp8=ent["fp"][7:15])
     return 200, PAGE.format(body=f"<p>已确认：{html.escape(c['name'])} 现在可以 push 了。</p>")
 
 class H(BaseHTTPRequestHandler):
+    timeout = SOCK_TIMEOUT  # StreamRequestHandler applies it to the client socket
     def _send(self, status, payload, ctype="application/json"):
         data = payload if isinstance(payload, bytes) else (json.dumps(payload).encode() if ctype == "application/json" else payload.encode())
         self.send_response(status); self.send_header("Content-Type", ctype + "; charset=utf-8")

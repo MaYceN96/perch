@@ -276,5 +276,114 @@ def run_tests() -> None:
     print(f"\n{PASSED}/{PASSED} PASS")
 
 
+def run_v010_tests() -> None:
+    """v0.1.10 candidate: SSRF guard, ref identity hardening, click_at full-page, captcha regex."""
+    for u in ["http://127.0.0.1:8083/admin", "http://localhost:8090/bot0/getMe", "http://[::1]/", "http://169.254.169.254/latest/meta-data/",
+              "http://10.0.0.5/", "http://192.168.1.1/", "http://172.16.0.1/", "http://0.0.0.0:8082/", "http://2130706433/",
+              "http://[::ffff:127.0.0.1]/", "http://sprite.internal/v1/gateway/list", "http://metadata.google.internal/",
+              "http://100.64.0.1/", "http://[fd00::1]/", "http://[fe80::1]/"]:
+        ok, why = pb.validate_url(u)
+        check("ssrf denied " + u, not ok and "not allowed" in why, why)
+    check("public ip allowed", pb.validate_url("https://1.1.1.1/")[0])
+    check("route guard passes data:", pb.url_blocked("data:text/html,hi") is None)
+    check("route guard blocks loopback subresource", pb.url_blocked("http://127.0.0.1:8083/admin") is not None)
+    check("route guard blocks ftp", pb.url_blocked("ftp://example.com/") is not None)
+    os.environ["PERCH_BROWSER_ALLOW_PRIVATE"] = "1"
+    check("allow-private env lifts guard for local tests", pb.validate_url("http://127.0.0.1:9/")[0])
+    del os.environ["PERCH_BROWSER_ALLOW_PRIVATE"]
+
+    check("article mentioning captcha in body not flagged", not pb.detect_blocked("Blog", "This post explains how a captcha script loads"))
+    check("privacy footer mentioning reCAPTCHA not flagged", not pb.detect_blocked("Contact us", "This site is protected by reCAPTCHA and the Google Privacy Policy applies."))
+    check("captcha settings doc not flagged", not pb.detect_blocked("Admin guide", "Turn captcha on or off in Settings > Security."))
+    check("captcha in title flagged", pb.detect_blocked("reCAPTCHA check", ""))
+    check("solve the captcha flagged", pb.detect_blocked("Login", "Please solve the captcha to continue"))
+    check("not a robot flagged", pb.detect_blocked("Sign in", "Confirm you're not a robot"))
+
+    with tempfile.TemporaryDirectory() as tmp:
+        fb = FakeBackend()
+        for sel, ident in fb.identities.items():
+            ident["sig"] = "input|text|q||||" if sel.endswith('"2"]') else "x|" + sel
+        for el in fb.elements:
+            el["sig"] = fb.identities[el["selector"]]["sig"]
+        ctrl = pb.BrowserController(backend=fb, profile_dir=f"{tmp}/p", shots_dir=f"{tmp}/s")
+        ctrl.open("https://example.com"); ctrl.snapshot()
+        check("type ok when sig matches", ctrl.type_text("e2", "a", gen=1)["ok"])
+        fb.identities['[data-perch-idx="2"]'] = {"role": "input", "name": "预填的旧值", "input_type": "text", "sig": "input|text|q||||"}
+        check("prefilled/changed value does not kill type (identity is sig, not value)", ctrl.type_text("e2", "b", gen=1)["ok"])
+        check("second type into same ref still ok", ctrl.type_text("e2", "c", gen=1, clear=False)["ok"])
+        fb.identities['[data-perch-idx="2"]'] = {"role": "input", "name": "搜索", "input_type": "password", "sig": "input|password|pw||||"}
+        r = ctrl.type_text("e2", "a", gen=1)
+        check("type refuses when element identity (sig) changed", not r["ok"] and r["error"]["detail"].get("reason") == "identity_mismatch")
+        fb.identities['[data-perch-idx="2"]'] = {"role": "input", "name": "搜索", "input_type": "text", "sig": "input|text|q||||", "count": 2}
+        r = ctrl.type_text("e2", "a", gen=1)
+        check("duplicate selector match refused", not r["ok"] and r["error"]["detail"].get("reason") == "identity_mismatch")
+        fb.identities['[data-perch-idx="2"]'].pop("count")
+        ctrl.screenshot(full_page=True)
+        check("click_at refuses after full-page screenshot", not ctrl.click_at(5, 5)["ok"])
+        ctrl.screenshot(full_page=False)
+        check("click_at ok after viewport screenshot", ctrl.click_at(5, 5)["ok"])
+    # route-guard cache: per instance, expires after ROUTE_TTL_S
+    class _Req:
+        def __init__(self, url): self.url = url
+    class _Route:
+        def __init__(self, url): self.request = _Req(url); self.result = None
+        def abort(self, *_): self.result = "abort"
+        def continue_(self): self.result = "continue"
+    be = pb.PlaywrightBackend()
+    verdicts = iter([None, "host now resolves to non-public address"])
+    real = pb.url_blocked
+    pb.url_blocked = lambda u: next(verdicts)
+    try:
+        r1 = _Route("https://flip.example/a"); be._guard_route(r1)
+        r2 = _Route("https://flip.example/b"); be._guard_route(r2)
+        check("route cache reuses fresh verdict", r1.result == "continue" and r2.result == "continue")
+        key = next(iter(be._route_cache))
+        be._route_cache[key] = (be._route_cache[key][0] - be.ROUTE_TTL_S - 1, None)
+        r3 = _Route("https://flip.example/c"); be._guard_route(r3)
+        check("route cache re-checks after TTL (rebinding to private is caught)", r3.result == "abort")
+        check("route cache is per instance", "_route_cache" not in vars(pb.PlaywrightBackend))
+    finally:
+        pb.url_blocked = real
+    print("v0.1.10 browser checks PASS")
+
+
+def run_real_browser_tests() -> None:
+    """Real Chromium (skipped when Playwright/Chromium is absent): renumbering and stable identity on live DOM.
+    Uses data: pages only, so it needs no network."""
+    try:
+        b = pb.PlaywrightBackend(); b.start("headless", tempfile.mkdtemp())
+    except Exception as exc:
+        print(f"SKIP real browser tests ({str(exc)[:60]})"); return
+    try:
+        b.navigate("data:text/html,<input name='q' placeholder='search' value='prefilled'><button>A</button><button>A</button>", 15000)
+        items, _ = b.extract_elements(50)
+        b.page.evaluate("document.body.insertAdjacentHTML('afterbegin','<button>NEW</button>')")
+        items2, _ = b.extract_elements(50)
+        counts = [b.page.locator(i["selector"]).count() for i in items2]
+        check("real: every selector hits exactly one element after renumbering", counts == [1] * len(items2), str(counts))
+        check("real: old-snapshot selectors hit nothing", all(b.page.locator(i["selector"]).count() == 0 for i in items))
+        check("real: no stale idx attributes left", b.page.locator("[data-perch-idx]").count() == len(items2))
+        inp = next(i for i in items2 if i["role"] == "input")
+        before = b.element_identity(inp["selector"])
+        b.type_selector(inp["selector"], "hello", True, False, 5000)
+        after = b.element_identity(inp["selector"])
+        check("real: input identity sig ignores value (prefilled -> typed)", before["sig"] == after["sig"] == inp["sig"] and before["name"] != after["name"])
+        ctrl = pb.BrowserController(backend=b, profile_dir=tempfile.mkdtemp(), shots_dir=tempfile.mkdtemp())
+        ctrl._started = True
+        snap = ctrl.snapshot()
+        ref = next(e["ref"] for e in snap["result"]["elements"] if e["role"] == "input")
+        check("real: type into prefilled input ok", ctrl.type_text(ref, "first", gen=snap["result"]["gen"])["ok"])
+        check("real: click on the same input after its value changed is not refused", ctrl.click(ref, gen=snap["result"]["gen"])["ok"])
+        check("real: identity sig uses stable attrs", "q" in inp["sig"] and "search" in inp["sig"] and "prefilled" not in inp["sig"])
+        items3, _ = b.extract_elements(50)
+        dup = next(i for i in items3 if i["name"] == "NEW")
+        b.page.evaluate("const x=document.querySelector('button'); x.parentNode.appendChild(x.cloneNode(true))")
+        check("real: cloned element makes identity count 2 (refused by _check_ref)", b.element_identity(dup["selector"])["count"] == 2)
+    finally:
+        b.close()
+
+
 if __name__ == "__main__":
     run_tests()
+    run_v010_tests()
+    run_real_browser_tests()

@@ -54,6 +54,16 @@ There is no generic `failed`; remote 4xx map onto the first four by meaning.
 
 ### Push
 - Inbound: `POST /push`, Ed25519-signed (see [security.md](security.md)).
+- `POST /push` answers in the same `{"ok", "error": {"code","message"}, "retry_after_s"}` shape. The push endpoint adds four authentication codes of its own (HTTP 401, `retry: no` — fix the signer, do not resend the same request):
+
+| code | when | caller should |
+|---|---|---|
+| unauthorized | missing `X-Push-*` headers, or unknown / not-yet-confirmed agent | enroll (or finish the owner's confirm) first |
+| bad_signature | signature does not verify against the enrolled public key | check the key pair and the signed string `ts\nnonce\nsha256(body)` |
+| stale_timestamp | `X-Push-Ts` not an integer or more than 300 s from server time | fix the clock, sign again with a fresh ts |
+| replayed_nonce | same nonce seen for this agent within 300 s | sign again with a new nonce |
+
+  Plus the general codes: `invalid_args` (400: body not a JSON object, bad `kind`/`text`, body over 64 KiB → 413), `rate_limited` (429, 30/min per agent, `retry_after_s` set). A duplicate `idem` returns `ok:true, dup:true` with the first id. `blocked`/`question` pushes are stored in all cases; the owner's Telegram notice is capped at 6 per agent per 10 min and an exact repeat within 10 min is not sent again (`notify: suppressed_rate | suppressed_dup` in the archive).
 - Tools: `push.inbox(since?)` reads recent pushes; `push.ack(id, note?)` marks one handled. Repeated ack is `ok`; unknown id → `not_found`.
 
 ## 4. Browser tools (same receipt)

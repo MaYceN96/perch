@@ -32,11 +32,22 @@ def _load_secrets() -> None:
             os.environ["GMAIL_APP_PASSWORD"] = fh.read().strip()
 
 
+def _bot_token() -> str:
+    """The placeholder bot token in nanobot's config; the shim then only answers requests that carry it.
+    deploy.sh writes a random one per instance, so other local processes cannot drive the bot through the shim."""
+    import json
+    try:
+        with open(os.path.expanduser("~/.nanobot/config.json"), encoding="utf-8") as fh:
+            return str(json.load(fh)["channels"]["telegram"]["token"])
+    except Exception:
+        return ""
+
+
 def _start_shim() -> None:
     gw = os.environ.get("TG_GW") or os.environ.get("TG_GATEWAY_BASE_URL")
     if not gw:
         raise RuntimeError("TG_GW environment variable is required")
-    srv = tg_shim.create_server(SHIM_HOST, SHIM_PORT, gateway_base=gw)
+    srv = tg_shim.create_server(SHIM_HOST, SHIM_PORT, gateway_base=gw, expected_token=_bot_token())
     print(f"[tg-shim] embedded listener ready on {SHIM_BASE}", flush=True)
     srv.serve_forever()
 

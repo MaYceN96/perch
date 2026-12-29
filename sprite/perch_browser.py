@@ -17,11 +17,13 @@ Run standalone:
 from __future__ import annotations
 
 import hashlib
+import ipaddress
 import json
 import os
 import re
 import secrets
 import shutil
+import socket
 import subprocess
 import time
 import urllib.parse
@@ -41,16 +43,73 @@ VALID_ERROR_CODES = {
 }
 VALID_RETRY = {"no", "safe", "after", "unknown"}
 ALLOWED_SCHEMES = {"http", "https"}
+VALUE_ROLES = {"input", "textarea", "select", "textbox", "combobox", "searchbox"}
 DEFAULT_MAX_NODES = 120
 DEFAULT_MAX_CHARS = 12000
 BLOCK_PATTERNS = (
     re.compile(r"verify you are human", re.I),
     re.compile(r"checking your browser", re.I),
     re.compile(r"attention required.*cloudflare", re.I),
-    re.compile(r"captcha", re.I),
+    re.compile(r"(complete|solve|enter|pass) (the |this )?(re|h)?captcha", re.I),
+    re.compile(r"(confirm|prove) (that )?you'?re not a robot|i'?m not a robot", re.I),
     re.compile(r"just a moment\.\.\.", re.I),
     re.compile(r"unusual traffic", re.I),
 )
+# A bare "captcha" only counts in the page title: in body text it shows up on ordinary pages
+# (articles about captchas, login forms with an optional captcha script).
+TITLE_ONLY_PATTERNS = (re.compile(r"\b(re|h)?captcha\b", re.I),)
+
+# ---- SSRF guard ------------------------------------------------------------
+# The agent may be steered by page or message content, so the browser never reaches the Sprite itself,
+# its private network, or cloud metadata. PERCH_BROWSER_ALLOW_PRIVATE=1 lifts this for local testing only.
+BLOCKED_HOSTNAMES = re.compile(r"(^|\.)(localhost|internal|local|localdomain|home\.arpa)$|^metadata(\.|$)", re.I)
+
+
+def _ip_blocked(ip: ipaddress._BaseAddress) -> bool:
+    if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped:
+        ip = ip.ipv4_mapped
+    return (ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_reserved or ip.is_multicast
+            or ip.is_unspecified or not ip.is_global)
+
+
+def host_blocked(host: str | None) -> str | None:
+    """Return why a host is off limits, or None. Resolves names; an unresolvable name is allowed
+    (the browser cannot reach it either) — the route guard re-checks every request at load time."""
+    if os.environ.get("PERCH_BROWSER_ALLOW_PRIVATE") == "1":
+        return None
+    h = (host or "").strip().strip("[]").rstrip(".").lower()
+    if not h:
+        return "empty host"
+    if BLOCKED_HOSTNAMES.search(h):
+        return f"host '{h}' is internal"
+    try:
+        infos = socket.getaddrinfo(h, None, proto=socket.IPPROTO_TCP)
+    except (socket.gaierror, UnicodeError, OSError):
+        try:
+            ip = ipaddress.ip_address(h)
+        except ValueError:
+            return None
+        return f"address {ip} is not public" if _ip_blocked(ip) else None
+    for info in infos:
+        try:
+            ip = ipaddress.ip_address(info[4][0].split("%")[0])
+        except ValueError:
+            continue
+        if _ip_blocked(ip):
+            return f"host '{h}' resolves to non-public address {ip}"
+    return None
+
+
+def url_blocked(url: str) -> str | None:
+    try:
+        parsed = urllib.parse.urlsplit(url)
+    except ValueError:
+        return "unparseable url"
+    if parsed.scheme in ("data", "blob", "about"):
+        return None  # in-page resources, no network
+    if parsed.scheme not in ALLOWED_SCHEMES:
+        return f"scheme '{parsed.scheme}' is not allowed"
+    return host_blocked(parsed.hostname)
 
 
 def _trace_id() -> str:
@@ -116,12 +175,15 @@ def validate_url(url: str) -> tuple[bool, str]:
         return False, f"scheme '{parsed.scheme}' is not allowed (only http/https)"
     if not parsed.netloc:
         return False, "url must include a host"
+    why = host_blocked(parsed.hostname)
+    if why:
+        return False, f"{why}: not allowed (the browser only opens public sites)"
     return True, raw
 
 
 def detect_blocked(title: str, snippet: str) -> bool:
     blob = f"{title}\n{snippet}"
-    return any(p.search(blob) for p in BLOCK_PATTERNS)
+    return any(p.search(blob) for p in BLOCK_PATTERNS) or any(p.search(title or "") for p in TITLE_ONLY_PATTERNS)
 
 
 def png_dimensions(data: bytes) -> tuple[int | None, int | None]:
@@ -140,6 +202,7 @@ class RefEntry:
     name: str
     selector: str
     url: str
+    sig: str | None = None  # stable identity (tag/type/name/id/aria-label/placeholder), independent of typed value
 
 
 @dataclass
@@ -152,6 +215,7 @@ class BrowserState:
     last_shot_path: str | None = None
     last_shot_url: str | None = None
     last_shot_gen: int | None = None
+    last_shot_full: bool = False
     last_shot_ts: float = 0.0
     boot_ts: float = field(default_factory=time.time)
 
@@ -265,8 +329,35 @@ class PlaywrightBackend(BrowserBackend):
             viewport={"width": 1280, "height": 800},
             args=args,
         )
+        self._ctx.route("**/*", self._guard_route)
         self._page = self._ctx.pages[0] if self._ctx.pages else self._ctx.new_page()
         self._mode = mode
+
+    ROUTE_TTL_S = 60.0
+
+    def _guard_route(self, route) -> None:
+        """Every request (redirect hops, subresources, popups) passes the same SSRF check as browser.open.
+        Verdicts are cached per host for ROUTE_TTL_S only, so a name that later resolves to a private
+        address is re-checked within a minute rather than trusted for the life of the process."""
+        url = route.request.url
+        try:
+            parts = urllib.parse.urlsplit(url)
+            host = parts.hostname or ""
+        except ValueError:
+            parts, host = None, ""
+        cache = self.__dict__.setdefault("_route_cache", {})
+        key = ((parts.scheme if parts else ""), host) if host else ("", url[:16])
+        t = time.monotonic()
+        hit = cache.get(key)
+        if hit is None or t - hit[0] > self.ROUTE_TTL_S:
+            if len(cache) > 512:
+                cache.clear()
+            hit = (t, url_blocked(url))
+            cache[key] = hit
+        if hit[1]:
+            route.abort("blockedbyclient")
+        else:
+            route.continue_()
 
     def close(self) -> None:
         if self._ctx is not None:
@@ -307,6 +398,10 @@ class PlaywrightBackend(BrowserBackend):
     def extract_elements(self, max_nodes: int) -> tuple[list[dict[str, str]], str]:
         js = """(maxNodes) => {
             const sel = 'a,button,input,textarea,select,[role="button"],[role="link"],[role="textbox"],[contenteditable="true"]';
+            for (const old of document.querySelectorAll('[data-perch-idx]')) old.removeAttribute('data-perch-idx');
+            const tok = Math.random().toString(36).slice(2, 8);
+            const sigOf = (el) => [el.tagName.toLowerCase(), (el.getAttribute('type') || '').toLowerCase(), el.getAttribute('name') || '',
+                el.id || '', el.getAttribute('aria-label') || '', el.getAttribute('placeholder') || '', el.getAttribute('role') || ''].join('|');
             const nodes = Array.from(document.querySelectorAll(sel));
             const out = [];
             let idx = 0;
@@ -314,10 +409,11 @@ class PlaywrightBackend(BrowserBackend):
                 const rect = el.getBoundingClientRect();
                 if (rect.width === 0 && rect.height === 0) continue;
                 idx += 1;
-                el.setAttribute('data-perch-idx', String(idx));
+                const v = `${tok}-${idx}`;
+                el.setAttribute('data-perch-idx', v);
                 const role = el.getAttribute('role') || el.tagName.toLowerCase();
                 const name = (el.getAttribute('aria-label') || el.innerText || el.value || el.placeholder || '').trim().replace(/\\s+/g, ' ').slice(0, 100);
-                out.push({role, name, selector: `[data-perch-idx="${idx}"]`});
+                out.push({role, name, sig: sigOf(el), selector: `[data-perch-idx="${v}"]`});
                 if (out.length >= maxNodes) break;
             }
             const text = (document.body ? document.body.innerText : '').trim().replace(/\\s+/g, ' ').slice(0, 12000);
@@ -333,7 +429,10 @@ class PlaywrightBackend(BrowserBackend):
             const role = el.getAttribute('role') || el.tagName.toLowerCase();
             const name = (el.getAttribute('aria-label') || el.innerText || el.value || el.placeholder || '').trim().replace(/\\s+/g, ' ').slice(0, 100);
             const input_type = (el.getAttribute('type') || '').toLowerCase();
-            return {role, name, input_type};
+            const sig = [el.tagName.toLowerCase(), input_type, el.getAttribute('name') || '', el.id || '',
+                el.getAttribute('aria-label') || '', el.getAttribute('placeholder') || '', el.getAttribute('role') || ''].join('|');
+            const count = document.querySelectorAll(sel).length;
+            return {role, name, input_type, sig, count};
         }"""
         return self.page.evaluate(js, selector)
 
@@ -543,7 +642,13 @@ class BrowserController:
                     error_detail={"kind": "stale_ref", "next": "resnapshot", "reason": "missing"},
                     retry="safe",
                 )
-            if live.get("role") != entry.role or (live.get("name", "") != entry.name and tool == "browser.click"):
+            sig_changed = bool(entry.sig) and bool(live.get("sig")) and live.get("sig") != entry.sig
+            dup = isinstance(live.get("count"), int) and live["count"] > 1
+            # Display name and identity are separate: for value-bearing fields the display name is the current
+            # value, so only the stable signature identifies them; for buttons/links the label is part of identity.
+            value_field = entry.role in VALUE_ROLES
+            name_changed = live.get("name", "") != entry.name and tool == "browser.click" and not value_field
+            if dup or sig_changed or live.get("role") != entry.role or name_changed:
                 return None, make_receipt(
                     tool,
                     ok=False,
@@ -628,6 +733,7 @@ class BrowserController:
                     name=item.get("name", ""),
                     selector=item.get("selector", ""),
                     url=self.state.current_url,
+                    sig=item.get("sig"),
                 )
                 elements_out.append({"ref": ref, "role": item.get("role", ""), "name": item.get("name", "")})
             budget = max(500, min(int(max_chars), 24000))
@@ -710,12 +816,13 @@ class BrowserController:
             not self.state.last_shot_path
             or self.state.last_shot_url != self.state.current_url
             or self.state.last_shot_gen != self.state.gen
+            or self.state.last_shot_full
         ):
             return make_receipt(
                 "browser.click_at",
                 ok=False,
                 error_code="invalid_args",
-                error_message="click_at requires a fresh screenshot taken on the current page and snapshot gen",
+                error_message="click_at requires a fresh viewport screenshot (full_page=false) taken on the current page and snapshot gen",
                 error_detail={"kind": "screenshot_required", "next": "screenshot"},
                 retry="no",
                 duration_ms=_elapsed_ms(t0),
@@ -879,6 +986,7 @@ class BrowserController:
             self.state.last_shot_path = out_path
             self.state.last_shot_url = self.state.current_url
             self.state.last_shot_gen = self.state.gen
+            self.state.last_shot_full = bool(full_page)
             self.state.last_shot_ts = time.time()
             return make_receipt(
                 "browser.screenshot",

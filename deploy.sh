@@ -30,7 +30,7 @@ for f in sprite/*.py sprite/*.json sprite/*.md bin/perch-admin client/* tests/*.
   "${S[@]}" exec -s "$SPRITE_NAME" --file "$f:$d" -- true </dev/null; done
 
 step "3/8 install"
-X 'cd /home/sprite/app && uv venv -q --python 3.12 venv && VIRTUAL_ENV=venv uv pip install -q "nanobot-ai==0.5.1" "python-telegram-bot[webhooks]==22.8" cryptography \
+X 'cd /home/sprite/app && uv venv -q --python 3.12 venv && VIRTUAL_ENV=venv uv pip install -q "nanobot-ai==0.5.1" "python-telegram-bot[webhooks]==22.8" "mcp>=1.2,<2" cryptography \
    && mkdir -p ~/.local/bin ~/data/push ~/data/memory ~/.nanobot/workspace/memory && install -m 755 bin/perch-admin ~/.local/bin/perch-admin'
 
 step "4/8 connectors (gateway URLs, no keys)"
@@ -48,9 +48,10 @@ fi
 step "5/8 config + services"
 ORG_SLUG="${ORG_SLUG:-$FLY_ORG}"   # the slug in your *.sprites.app hostnames
 TG_URL="https://tg--$SPRITE_NAME--default--$ORG_SLUG.sprites.app/telegram"
+SHIM_TOKEN="0:$(od -An -tx1 -N16 /dev/urandom | tr -d ' \n')"   # local-only bot token the tg-shim checks; never a real Telegram token
 PUSH_BASE="https://push--$SPRITE_NAME--default--$ORG_SLUG.sprites.app"
 X "cd /home/sprite/app && umask 077 && { [ -f .tg_webhook_secret ] || python3 -c 'import secrets;print(secrets.token_urlsafe(32))' > .tg_webhook_secret; } \
-   && sed -e 's#__MODEL__#$MODEL#' -e 's#__CTX__#$CONTEXT_WINDOW#' -e 's#__OR_GW__#$OR_GW/v1#' -e 's#__OWNER__#$OWNER_TG_ID#' -e 's#__TG_URL__#$TG_URL#' \
+   && sed -e 's#__MODEL__#$MODEL#' -e 's#__CTX__#$CONTEXT_WINDOW#' -e 's#__OR_GW__#$OR_GW/v1#' -e 's#__OWNER__#$OWNER_TG_ID#' -e 's#__TG_URL__#$TG_URL#' -e 's#0:placeholder#$SHIM_TOKEN#' \
       nanobot.config.template.json > ~/.nanobot/config.json"
 X "cd /home/sprite/app && sed -i 's#__OWNER__#$OWNER_TG_ID#g' AGENTS.md && mkdir -p ~/.nanobot/workspace && cp AGENTS.md ~/.nanobot/workspace/AGENTS.md"
 X "cd /home/sprite/app && sprite-env services create tg --http-port 8081 --restart always \

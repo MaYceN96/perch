@@ -9,7 +9,8 @@ gateway injects the bot token.
 Quiet by design:
   - nothing to report -> no message;
   - the same set of tasks is reported at most once per local day (state file);
-  - --dry-run (or PERCH_PATROL_DRY_RUN=1) prints the message instead of sending.
+  - --dry-run (or PERCH_PATROL_DRY_RUN=1) prints the message instead of sending and leaves the
+    state file untouched, so a real run the same day still reports.
 
 Env:
   PERCH_MEMORY_DB   default /home/sprite/data/memory/memory.db
@@ -98,10 +99,11 @@ def run(now: dt.datetime | None = None, dry_run: bool = False, store: pm.Store |
         return {"result": "already_reported", "today": today}
     text = compose(report)
     if dry_run:
+        # A dry run must not touch the state file, or a real run later the same day would be
+        # skipped as already_reported.
         print(text)
-        out = {"result": "dry_run", "today": today, "text": text}
-    else:
-        out = {"result": "sent", "status": send(text), "today": today}
+        return {"result": "dry_run", "today": today, "text": text}
+    out = {"result": "sent", "status": send(text), "today": today}
     sp.parent.mkdir(parents=True, exist_ok=True)
     tmp = sp.with_suffix(".tmp")
     tmp.write_text(json.dumps({"day": today, "fp": fp, "at": now.isoformat()}))

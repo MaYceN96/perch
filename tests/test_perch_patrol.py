@@ -34,6 +34,7 @@ s.task_update(a, status="done")
 ok("set changed same day: sends again", pp.run(at(2026, 12, 29, 21), store=s)["result"] == "sent" and len(sent) == 2 and f"T{a}" not in sent[1])
 ok("next day: reports again", pp.run(at(2026, 12, 30), store=s)["result"] == "sent" and len(sent) == 3)
 ok("dry run prints, no send", pp.run(at(2026, 12, 31), dry_run=True, store=s)["result"] == "dry_run" and len(sent) == 3)
+ok("dry run leaves state: real run same day still sends", pp.run(at(2026, 12, 31, 10), store=s)["result"] == "sent" and len(sent) == 4)
 for x in (b, c): s.task_update(x, status="done")
 ok("all clear: nothing", pp.run(at(2027, 1, 1), store=s)["result"] == "nothing")
 ok("tz: 2026-12-28 23:30 UTC is 12-29 in Shanghai",
