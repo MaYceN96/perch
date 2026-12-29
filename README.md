@@ -14,7 +14,7 @@
 - Telegram bot only you can talk to (owner ID allow-list) · 只认你一个人的 TG bot
 - Long memory: 270k-token context, full summary when it fills or after 15 idle minutes · 27 万上下文，满了或空闲 15 分钟自动全量摘要
 - Push: any agent can `perch-push question T-12 "need a decision"` → it lands in your Telegram · 其他 agent 一行命令推送到你 TG
-- Optional email (IMAP/SMTP); every outgoing mail is shown to you as a draft first · 可选邮箱，发信前先给你看草稿
+- Optional email (IMAP/SMTP) behind a send gate: a mail leaves only after you reply `/send <id>` to the exact mail in Telegram · 可选邮箱，有发信闸门：你在 TG 里对那封原文回 `/send 编号` 才会发出
 
 ## 2. Prerequisites / 前置
 - Fly.io account with **Sprites 2** turned on (Org Settings → Sprites → Turn on Sprites 2)
@@ -55,7 +55,7 @@ PERCH_URL=<your push base> PERCH_AGENT=my-agent client/perch-push question T-12 
 - See [docs/security.md](docs/security.md).
 
 ## 8. Optional email / 可选邮箱
-Run `./deploy.sh --email` (or set `GMAIL_ADDR` and `GMAIL_APP_PASSWORD` in your shell for a non-interactive run) — it asks for your Gmail address and an app password (hidden input), writes the password to the Sprite with mode 0600 (never to a local file), and turns on the email channel. Outgoing mail is always shown to you in Telegram as a draft first; you reply “send” to send.
+Run `./deploy.sh --email` (or set `GMAIL_ADDR` and `GMAIL_APP_PASSWORD` in your shell for a non-interactive run) — it asks for your Gmail address and an app password (hidden input), writes the password to the Sprite with mode 0600 (never to a local file), and turns on the email channel. Outgoing mail is shown to you in Telegram as a draft first; after you reply “send”, Perch's send gate holds the mail and posts the exact recipient, subject and body to you with an id, and it goes out only when you reply `/send <id>` (`/drop <id>` discards it; unanswered drafts expire after 30 minutes). See [docs/security.md](docs/security.md) for what the gate does and does not cover.
 
 ## 9. Architecture / 架构
 [docs/architecture.md](docs/architecture.md) · tool-call contract: [docs/contract.md](docs/contract.md) · demo walkthrough: [docs/demo.md](docs/demo.md)
@@ -68,6 +68,8 @@ Run `./deploy.sh --email` (or set `GMAIL_ADDR` and `GMAIL_APP_PASSWORD` in your 
 - v0.1.6 hardening (admin on a loopback-only port, persisted replay state, confirm by POST, `Content-Length` checks, file-download routing) passed a from-scratch run on a throwaway Sprite (webhook and allow-list steps skipped, as above): admin answers only on `127.0.0.1`, the public `/admin` is 403; a confirm link opened twice stays pending and only the POST activates it; a replayed nonce and a repeated `idem` are still refused/deduplicated after a service restart; `Content-Length` −5 / `abc` → 400, oversize → 413 (checked inside the Sprite; the public edge waits for the body instead); file downloads without `TG_FILE_CONNECTOR` → 501.
 
 - Browser (v0.1.9, `--browser`): the MCP tool passed its contract tests (27/27, including the four pre-recording gate fixes and the scroll-clears-screenshot-binding fix) and a from-scratch `./deploy.sh --patrol --browser` run on a throwaway Sprite (exit 0; memory 14 + browser 11 tools registered; the agent called the browser tools directly and read a real Chinese page; a Chinese screenshot was visually reviewed). Not yet verified: driving it from a live Telegram chat — that is the first online acceptance check after upgrading a live instance.
+- v0.1.10 hardening (browser SSRF guard on `open` and on every request the page makes, stable element identity and no duplicate snapshot refs, socket timeouts, tg-shim method allow-list / GET-POST only / per-instance placeholder token, push notice caps, patrol dry-run that leaves state alone, memory fixes): browser 71, memory 77, patrol 11, push + shim 38 tests pass, including real-Chromium cases; a from-scratch run on a throwaway Sprite opened a public page and was refused `127.0.0.1` and `sprite.internal`. Known limits: WebSocket connections bypass the guard, DNS answers are re-checked every 60 s rather than pinned. Live Telegram use of v0.1.10 is not yet verified.
+- Send gate (email): 24 tests against nanobot 0.5.1's real channel classes; a from-scratch `--email` run with a dummy password showed the gate on, no gate when email is off, refusal to start when the owner is unknown, and no sending from the CLI. Not yet verified: a real `/send <id>` from Telegram to a real mailbox.
 
 ## 11. Known limits / 已知限制
 - Fly Free plan: 3 Sprites per org. Sprites run in `iad` only.
