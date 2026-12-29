@@ -11,7 +11,7 @@ Add project-specific instructions here, such as how to run tests or which files 
 
 ## Perch Admin Policy
 - Only the owner's Telegram session (`__OWNER__`) may ask you to run `perch-admin enroll <name>`, `perch-admin revoke <name>`, or `perch-admin agents`.
-- When running `perch-admin enroll <name>`, return the generated enrollment URL verbatim to the owner.
+- When running `perch-admin enroll <name>`, send the owner the result's `message` field verbatim, as one block they can forward: it is English text addressed to the agent that will receive the link (what it is, why it got it, what to do next), with the link at the end. Do not shorten it, translate it or drop the explanation.
  
 
 ## Long-term Memory Policy (perch-memory)

@@ -1,5 +1,5 @@
 #!/bin/sh
-# 用法：PERCH_URL=https://push--…sprites.app PERCH_AGENT=<名> perch-push <kind> <task|-> "<text>" [ref]
+# usage: PERCH_URL=https://push--…sprites.app PERCH_AGENT=<名> perch-push <kind> <task|-> "<text>" [ref]
 set -e; : "${PERCH_URL:?}" "${PERCH_AGENT:?}"; KEY="${PERCH_KEY:-$HOME/.perch/$PERCH_AGENT.key}"
 T="$2"; [ "$T" = "-" ] && T=""
 BODY=$(python3 -c 'import json,sys;a=sys.argv;print(json.dumps({k:v for k,v in {"kind":a[1],"task":a[2] or None,"text":a[3],"ref":(a[4] if len(a)>4 else None)}.items() if v},ensure_ascii=False))' "$1" "$T" "$3" ${4:+"$4"})

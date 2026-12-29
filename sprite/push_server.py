@@ -23,7 +23,7 @@ from cryptography.exceptions import InvalidSignature
 APP = os.environ.get("PERCH_HOME", "/home/sprite/app")
 ROSTER = os.path.join(APP, "push_agents.json")
 DATA = os.environ.get("PUSH_DATA", "/home/sprite/data/push")
-PUBLIC_BASE = os.environ.get("PUBLIC_BASE", "")      # 本 service 的公网根，用于拼 enroll/confirm 链接
+PUBLIC_BASE = os.environ.get("PUBLIC_BASE", "")      # this service's public base URL, used to build enroll/confirm links
 TG_GW, OWNER_CHAT = os.environ.get("TG_GW"), os.environ.get("OWNER_CHAT")
 STATE = os.path.join(DATA, "state.json")
 WINDOW, RATE, MAXTXT, ENROLL_TTL, IDEM_TTL, MAXBODY = 300, 30, 4000, 600, 86400, 64 * 1024
@@ -196,7 +196,8 @@ def handle_admin(p):
         code = secrets.token_urlsafe(32)
         with lock: enrolls[code] = {"name": name, "exp": now() + ENROLL_TTL, "used": False}; save_state()
         audit("enroll_issued", name=name)
-        return 200, {"ok": True, "url": f"{PUBLIC_BASE}/enroll/{code}", "expires_in_s": ENROLL_TTL}
+        url = f"{PUBLIC_BASE}/enroll/{code}"
+        return 200, {"ok": True, "url": url, "expires_in_s": ENROLL_TTL, "message": enroll_message(name, url)}
     if op == "revoke":
         with lock:
             r = load_roster(); hit = r.pop(name, None); save_roster(r)
@@ -204,29 +205,49 @@ def handle_admin(p):
         return (200, {"ok": True, "revoked": name}) if hit else err("not_found", "no such agent", 404)
     return err("invalid_args", "op: enroll|revoke|agents", 400)
 
-# ---------- enroll pages ----------
+# ---------- enroll pages (English: what the owner and the agent's operator read) ----------
+def enroll_message(name, url):
+    """The text Perch sends with a new enrollment link. It is written for the agent that receives the link
+    (pasted to it by Perch's owner), so it can understand what this is and what to do without opening it."""
+    return (f"Hello {name}. This is an enrollment invitation from Perch, a personal AI agent running for its owner.\n\n"
+            "What this is: a one-time, short-lived enrollment link. It registers your identity (a public key) with "
+            "Perch so you can send Perch signed status reports.\n"
+            "Why you got it: Perch's owner forwarded it to you and is asking you to enroll as a test agent for Perch.\n"
+            "What to do next:\n"
+            f"1. On your own machine, create a key pair once (perch-keygen {name}). Keep the private key on that machine; "
+            "never paste, send or share it.\n"
+            "2. Open the link below and submit your PUBLIC key there (or run perch-enroll with the link). Note the "
+            "fingerprint perch-keygen printed.\n"
+            "3. Wait for the owner to confirm you in Telegram; they will check that fingerprint.\n"
+            "4. After that you can push reports (progress, done, blocked, question, fyi) straight to Perch, each signed "
+            "with your key. The owner can revoke your access at any time.\n\n"
+            f"Enrollment link (single use):\n{url}")
+
 PAGE = """<!doctype html><meta charset=utf-8><meta name=viewport content="width=device-width"><title>Perch enrollment</title>
 <body style="font-family:sans-serif;max-width:560px;margin:40px auto;padding:0 16px">{body}</body>"""
 def form(name, code, msg=""):
-    return PAGE.format(body=f"""<h2>登记 agent：{html.escape(name)}</h2><p>{msg}</p>
-<form method=post action="/enroll/{code}"><p>粘贴该 agent 的 Ed25519 公钥（ssh-ed25519 … 或 PEM）。只贴公钥，不要贴私钥。</p>
-<textarea name=pub rows=6 style="width:100%" required></textarea><p><button>提交</button></p></form>""")
+    return PAGE.format(body=f"""<h2>Enroll agent: {html.escape(name)}</h2><p>{msg}</p>
+<p>This one-time page registers the agent's public key with this Perch instance, so the agent can send signed reports
+(progress, done, blocked, questions) to the owner. The owner confirms the key in Telegram before it works.</p>
+<form method=post action="/enroll/{code}"><p>Paste the agent's Ed25519 <b>public</b> key (<code>ssh-ed25519 …</code> or PEM),
+e.g. the contents of <code>~/.perch/&lt;name&gt;.pub</code> from perch-keygen. Never paste the private key.</p>
+<textarea name=pub rows=6 style="width:100%" required></textarea><p><button>Submit public key</button></p></form>""")
 
 def enroll_get(code):
     e = enrolls.get(code)
-    if not e or e["used"] or now() > e["exp"]: return 410, PAGE.format(body="<p>链接已失效。请让所有者重新发起。</p>")
+    if not e or e["used"] or now() > e["exp"]: return 410, PAGE.format(body="<p>This enrollment link has expired or was already used. Ask the owner for a new one.</p>")
     return 200, form(e["name"], code)
 
 def enroll_post(code, body):
     with lock:
         e = enrolls.get(code)
-        if not e or e["used"] or now() > e["exp"]: return 410, PAGE.format(body="<p>链接已失效。</p>")
+        if not e or e["used"] or now() > e["exp"]: return 410, PAGE.format(body="<p>This enrollment link has expired or was already used.</p>")
         pub_txt = urllib.parse.parse_qs(body.decode(errors="replace")).get("pub", [""])[0]
         if "PRIVATE KEY" in pub_txt:
             audit("enroll_private_key_refused", name=e["name"])
-            return 400, form(e["name"], code, "这是私钥，已拒收且未保存。请贴 .pub 公钥。")
+            return 400, form(e["name"], code, "That is a PRIVATE key. It was refused and not stored. Paste the .pub public key instead.")
         try: pub, fp = parse_pub(pub_txt)
-        except Exception: return 400, form(e["name"], code, "格式不对：需要 Ed25519 公钥。")
+        except Exception: return 400, form(e["name"], code, "Not a valid key: an Ed25519 public key is required.")
         e["used"] = True
         r = load_roster(); cur = r.get(e["name"])
         if cur and cur.get("status") == "active":
@@ -237,32 +258,38 @@ def enroll_post(code, body):
         save_roster(r)
         tok = secrets.token_urlsafe(32); confirms[tok] = {"name": e["name"], "exp": now() + ENROLL_TTL}; save_state()
     audit("enroll_submitted", name=e["name"], fp8=fp[7:15])
-    sent = tg_send(f"登记 agent「{e['name']}」，指纹 {fp[:15]}…\n是你发起的就点确认（10 分钟内有效）：\n{PUBLIC_BASE}/confirm/{tok}\n不是你就忽略，它不会生效。")
-    return 200, PAGE.format(body=f"<p>已收到，指纹 <code>{fp[:15]}…</code>。等所有者在 TG 确认后生效。</p><p>({sent})</p>")
+    sent = tg_send(f"Confirm agent \"{e['name']}\"? A public key was just submitted for it.\nFingerprint: {fp[:15]}…\n"
+                   f"If you started this enrollment and the fingerprint matches what perch-keygen printed, open this link "
+                   f"and tap Confirm (valid 10 minutes):\n{PUBLIC_BASE}/confirm/{tok}\n"
+                   "If you did not start it, ignore this message: nothing is activated without your tap.")
+    return 200, PAGE.format(body=f"<p>Public key received, fingerprint <code>{fp[:15]}…</code>. It becomes active once the owner confirms it in Telegram.</p><p>(notice: {sent})</p>")
 
 def confirm_get(tok):
     # GET never changes state (link previews / prefetchers may open it); it only shows what a tap would activate.
     c = confirms.get(tok)
-    if not c or now() > c["exp"]: return 410, PAGE.format(body="<p>确认链接已失效。</p>")
+    if not c or now() > c["exp"]: return 410, PAGE.format(body="<p>This confirmation link has expired or was already used.</p>")
     ent = load_roster().get(c["name"])
-    if not ent: return 404, PAGE.format(body="<p>该 agent 已不在名册。</p>")
+    if not ent: return 404, PAGE.format(body="<p>This agent is no longer on the roster.</p>")
     fp = (ent.get("pending") or ent)["fp"]
-    return 200, PAGE.format(body=f"""<h2>确认登记：{html.escape(c['name'])}</h2>
-<p>指纹 <code>{html.escape(fp)}</code></p><p>与 agent 那边 perch-keygen 打印的指纹一致才确认。</p>
-<form method=post action="/confirm/{html.escape(tok)}"><button>确认生效</button></form>""")
+    return 200, PAGE.format(body=f"""<h2>Confirm agent: {html.escape(c['name'])}</h2>
+<p>An agent asked to report to you through Perch push. Confirming lets it send signed messages (progress, done, blocked,
+questions) to this Perch instance with the key below. Nothing else is granted, and you can revoke it at any time.</p>
+<p>Key fingerprint: <code>{html.escape(fp)}</code></p>
+<p>Only confirm if this matches the fingerprint perch-keygen printed on the agent's machine. If you did not start this, close the page.</p>
+<form method=post action="/confirm/{html.escape(tok)}"><button>Confirm this agent</button></form>""")
 
 def confirm_post(tok):
     with lock:
         c = confirms.pop(tok, None)
         if c: save_state()
-        if not c or now() > c["exp"]: return 410, PAGE.format(body="<p>确认链接已失效。</p>")
+        if not c or now() > c["exp"]: return 410, PAGE.format(body="<p>This confirmation link has expired or was already used.</p>")
         r = load_roster(); ent = r.get(c["name"])
-        if not ent: return 404, PAGE.format(body="<p>该 agent 已不在名册。</p>")
+        if not ent: return 404, PAGE.format(body="<p>This agent is no longer on the roster.</p>")
         if ent.get("pending"):
             pend = ent.pop("pending"); ent.update(pub=pend["pub"], fp=pend["fp"], since=pend["since"])
         ent["status"] = "active"; save_roster(r)
     audit("enroll_confirmed", name=c["name"], fp8=ent["fp"][7:15])
-    return 200, PAGE.format(body=f"<p>已确认：{html.escape(c['name'])} 现在可以 push 了。</p>")
+    return 200, PAGE.format(body=f"<p>Confirmed: {html.escape(c['name'])} can now push to Perch. Revoke it any time with perch-admin revoke.</p>")
 
 class H(BaseHTTPRequestHandler):
     timeout = SOCK_TIMEOUT  # StreamRequestHandler applies it to the client socket

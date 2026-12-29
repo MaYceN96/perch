@@ -1,8 +1,11 @@
 #!/bin/sh
-# 用法：perch-keygen <agent名>  → ~/.perch/<名>.key（私钥 0600）与 ~/.perch/<名>.pub（公钥，可公开）
+# usage: perch-keygen <agent-name>  -> ~/.perch/<name>.key (private key, 0600) and ~/.perch/<name>.pub (public key, shareable)
 set -e; N="$1"; [ -n "$N" ] || { echo "usage: perch-keygen <name>" >&2; exit 2; }
 D="$HOME/.perch"; umask 077; mkdir -p "$D"
 [ -e "$D/$N.key" ] && { echo "exists: $D/$N.key" >&2; exit 1; }
 openssl genpkey -algorithm ed25519 -out "$D/$N.key"
 openssl pkey -in "$D/$N.key" -pubout -out "$D/$N.pub"; chmod 644 "$D/$N.pub"
-echo "公钥（可以公开，贴进 enrollment 页或交给登记人）："; cat "$D/$N.pub"
+echo "Public key (safe to share; paste it into the enrollment page once):"; cat "$D/$N.pub"
+FP="SHA256:$(openssl pkey -pubin -in "$D/$N.pub" -outform DER | tail -c 32 | openssl dgst -sha256 -binary | openssl base64 -A | tr -d '=')"
+echo "Fingerprint: $FP"
+echo "When the owner's Telegram shows a confirmation for \"$N\", it must show this same fingerprint."

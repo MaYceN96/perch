@@ -152,8 +152,8 @@ class SendGate:
             self.pending[gid] = {"msg": msg, "to": to, "subject": subject, "sha": sha, "exp": self.clock() + self.ttl_s}
         self.audit("held", id=gid, to=to, subject=subject, body_sha8=sha[:8], attachments=len(attachments))
         self.record(gid, "WAITING")
-        shown = body if len(body) <= PREVIEW_MAX else body[:PREVIEW_MAX] + f"\n…（正文共 {len(body)} 字，后面未显示）"
-        att = ("\n附件：" + "、".join(attachments)) if attachments else ""
+        shown = body if len(body) <= PREVIEW_MAX else body[:PREVIEW_MAX] + f"\n… (body is {len(body)} characters; the rest is not shown here)"
+        att = ("\nAttachments: " + ", ".join(attachments)) if attachments else ""
         text = (f"✉️ Email waiting for your OK · #{gid} (expires in 30 min)\nTo: {to}\nSubject: {subject}{att}\n\n{shown}\n\n"
                 "Tap Send email to send exactly this, or Don't send. Nothing goes out otherwise.")
         mid = self.notify(text, buttons=[[("Send email", f"pg:send:{gid}"), ("Don't send", f"pg:drop:{gid}")]])

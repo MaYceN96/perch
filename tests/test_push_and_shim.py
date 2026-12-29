@@ -176,5 +176,41 @@ ok("PUSH_DIRECT_NOTIFY off: question goes to the session only", sum(1 for m, p_,
    and any(json.load(open(os.path.join(sp, f)))["text"] == "session only please" for f in os.listdir(sp) if f.endswith(".json")))
 ps.DIRECT_NOTIFY = True
 
+# English owner/operator-facing text (the demo is judged in English)
+import re as _re, subprocess, shutil
+CJK = _re.compile(r"[\u3000-\u303f\u3400-\u9fff\uff00-\uffef]")
+st, js = ps.handle_admin({"op": "enroll", "name": "eng1"})
+msg_ = js.get("message", "")
+ok("enroll result carries an English explanation with the link", js["url"] in msg_ and not CJK.search(msg_)
+   and all(w in msg_ for w in ("What this is", "Why you got it", "What to do next", "PUBLIC key", "never paste",
+                               "confirm you in Telegram", "push reports", "revoke", "eng1")))
+ok("the agent-facing text names no lifetime value", not _re.search(r"\d+\s*(min|minute|second|s\b)", msg_.replace(js["url"], "")))
+code_ = js["url"].rsplit("/", 1)[1]
+pages = [ps.enroll_get(code_)[1], ps.enroll_get("nope")[1],
+         ps.enroll_post(code_, ("pub=-----BEGIN " + "PRIVATE" + " KEY-----x").encode())[1], ps.enroll_post(code_, b"pub=garbage")[1]]
+k3, pub3 = keypair()
+sent_before = len(seen)
+pages.append(ps.enroll_post(code_, ("pub=" + urllib.parse.quote(pub3)).encode())[1])
+tg_texts = [json.loads(b).get("text", "") for m, p_, b in seen[sent_before:] if p_.endswith("/sendMessage")]
+tok3 = [t for t, c in ps.confirms.items() if c["name"] == "eng1"][-1]
+pages += [ps.confirm_get(tok3)[1], ps.confirm_get("nope")[1], ps.confirm_post(tok3)[1], ps.confirm_post("nope")[1]]
+ok("Telegram confirmation notice is English and names the fingerprint", tg_texts and not any(CJK.search(t) for t in tg_texts)
+   and "Fingerprint" in tg_texts[-1] and "Confirm" in tg_texts[-1])
+ok("all enroll/confirm pages are English (no CJK)", all(not CJK.search(pg) for pg in pages))
+ok("confirm page explains what confirming grants and has an English button",
+   "Confirm this agent" in ps.confirm_get(tok3)[1] or "Confirm this agent" in pages[5])
+ok("private-key refusal is explained in English", "PRIVATE key" in pages[2])
+src = open(os.path.join(APP, "push_server.py"), encoding="utf-8").read()
+ok("push_server source has no CJK left", not CJK.search(src))
+kg = os.path.join(APP, "..", "client", "perch-keygen")
+if shutil.which("openssl") and os.path.exists(kg):
+    H = tempfile.mkdtemp()
+    out = subprocess.run(["sh", kg, "fp1"], env={**os.environ, "HOME": H}, capture_output=True, text=True).stdout
+    fp_cli = [l.split(": ", 1)[1] for l in out.splitlines() if l.startswith("Fingerprint: ")]
+    fp_srv = ps.parse_pub(open(os.path.join(H, ".perch", "fp1.pub")).read())[1]
+    ok("perch-keygen prints the same fingerprint the confirm page shows", fp_cli == [fp_srv] and not CJK.search(out))
+else:
+    print("SKIP keygen fingerprint check (no openssl or client dir)")
+
 fails = [n for n, c in R if not c]
 print(f"\n{len(R) - len(fails)}/{len(R)} PASS"); sys.exit(1 if fails else 0)
