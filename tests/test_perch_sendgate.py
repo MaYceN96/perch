@@ -29,7 +29,8 @@ class Notifier:
 D = tempfile.mkdtemp()
 t = [1000.0]
 nt = Notifier()
-gate = sg.SendGate(nt, audit_dir=D, clock=lambda: t[0])
+SF = os.path.join(tempfile.mkdtemp(), "ws", "sendgate-status.md")
+gate = sg.SendGate(nt, audit_dir=D, clock=lambda: t[0], status_file=SF)
 
 # ---- pure gate ----
 ok("parse /send", sg.parse_command("/send a1b2c3") == ("send", "a1b2c3"))
@@ -59,6 +60,26 @@ except sg.GateError:
     ok("expired draft refused", True)
 audit = open(os.path.join(D, os.listdir(D)[0]), encoding="utf-8").read()
 ok("audit has held/approved/expired, never the body", all(e in audit for e in ('"held"', '"approved"', '"expired"')) and "body text" not in audit)
+st = open(SF, encoding="utf-8").read()
+ok("status file lists id / state / time", f"| {gid2} | EXPIRED |" in st and "| id | state | at |" in st)
+ok("status file holds no recipient, subject or body",
+   not any(x in st for x in ("@example.com", "body text", "Subject", "a.pdf")) and "| Hi |" not in st)
+out = gate.drain()
+ok("expiry queued once for the session", [r["id"] for r in out] == [gid2] and out[0]["state"] == "EXPIRED")
+ok("drain is one-shot", gate.drain() == [])
+gate.record(gid2, "EXPIRED")
+ok("re-recording a terminal state does not re-announce it", gate.drain() == [])
+g3 = sg.SendGate(Notifier(), audit_dir=D, clock=lambda: t[0], status_file=SF)
+for i in range(12):
+    g3.record(f"{i:06x}", "WAITING")
+ok("status file keeps only the latest 10, newest first",
+   len(g3.recent) == 10 and g3.recent[0]["id"] == "00000b" and open(SF).read().count("| WAITING |") == 10)
+g4_t = [5000.0]; g4n = Notifier()
+g4 = sg.SendGate(g4n, audit_dir=D, clock=lambda: g4_t[0], status_file=None)
+gx = g4.hold(object(), "q@example.com", "s", "b", []); mx = g4n.sent[-1][0]
+g4_t[0] += sg.TTL_S + 1
+ok("sweeper expires on time without a new hold", [d["id"] for d in g4.sweep()] == [gx]
+   and any(m == mx and "Expired" in tx for m, tx in g4n.edits) and g4.drain()[0]["state"] == "EXPIRED")
 for i in range(sg.MAX_PENDING - len(gate.pending)):
     gate.hold(object(), f"z{i}@example.com", "s", "b", [])
 try:
@@ -81,12 +102,22 @@ else:
     OWNER = 9000001
     STRANGER = 12345
     nt2 = Notifier()
-    g2 = sg.SendGate(nt2, audit_dir=tempfile.mkdtemp())
+    t2 = [2000.0]
+    SF2 = os.path.join(tempfile.mkdtemp(), "sendgate-status.md")
+    g2 = sg.SendGate(nt2, audit_dir=tempfile.mkdtemp(), clock=lambda: t2[0], status_file=SF2)
     sg.install(str(OWNER), "", gate=g2)
     smtp = []
     ch = EmailChannel({"enabled": True, "consentGranted": True, "imapHost": "i", "imapUsername": "me@example.com",
                        "imapPassword": "x", "smtpHost": "s", "smtpUsername": "me@example.com", "smtpPassword": "x",
                        "fromAddress": "me@example.com", "allowFrom": ["me@example.com"]}, MessageBus())
+    BUS = ch.bus
+    def notices():
+        out = []
+        while BUS.inbound_size:
+            out.append(BUS.inbound.get_nowait())
+        return out
+    def leak_free(m):
+        return not any(x in (m.content + repr(m.metadata)) for x in ("@example.com", "约饭", "明天见", "Subject", "subject:"))
     ch._smtp_send = lambda m: smtp.append(m)
 
     # Production shape: nanobot's own text handler excludes commands; record anything that reaches it.
@@ -155,9 +186,17 @@ else:
            and smtp[0]["Subject"] == "约饭" and "明天见" in smtp[0].get_content())
         ok("notice rewritten to Sent and buttons removed", any(m == mid and "Sent" in tx for m, tx in nt2.edits))
         ok("tap toast says sent", "Sent to" in (answers[-1] or ""))
+        n = notices()
+        ok("SENT told to the owner's existing TG session once, via channel=system",
+           len(n) == 1 and n[0].channel == "system" and n[0].chat_id == f"telegram:{OWNER}"
+           and n[0].session_key == f"telegram:{OWNER}" and n[0].require_existing_session
+           and not n[0].is_user_input and n[0].metadata.get("sendgate_state") == "SENT"
+           and f"#{gid}: SENT at " in n[0].content)
+        ok("SENT notice carries no recipient, subject or body", leak_free(n[0]))
         await app.process_update(tap(f"pg:send:{gid}", OWNER))
         await app.process_update(text_update(f"/send {gid}", OWNER))
         ok("double tap and a later /send text do nothing more", len(smtp) == 1)
+        ok("one-shot: no second session notice for the same mail", notices() == [])
         ok("gate taps/commands never reach the model", reached_model == ["hello"])
 
         err, (mid_b, _, b_buttons) = await hold("b@example.com")
@@ -165,6 +204,8 @@ else:
         await app.process_update(tap(f"pg:drop:{gid_b}", OWNER))
         ok("Don't send discards and notice shows Cancelled", len(smtp) == 1 and gid_b not in g2.pending
            and any(m == mid_b and "Cancelled" in tx for m, tx in nt2.edits))
+        n = notices()
+        ok("CANCELLED told once, leak-free", len(n) == 1 and n[0].metadata["sendgate_state"] == "CANCELLED" and leak_free(n[0]))
 
         # text fallback through PTB with the bot_command entity Telegram adds (the path that was lost before)
         _, (_, _, c_buttons) = await hold("c@example.com")
@@ -180,6 +221,37 @@ else:
         await asyncio.gather(app.process_update(tap(f"pg:send:{gid_d}", OWNER)),
                              app.process_update(text_update(f"/send {gid_d}", OWNER)))
         ok("concurrent tap + /send send once", len(smtp) == 3)
+        n = [m for m in notices() if m.metadata["sendgate_state"] == "SENT"]
+        ok("concurrent tap + /send: one SENT notice per mail (c and d)", sorted(m.metadata["sendgate_id"] for m in n) == sorted([gid_c, gid_d]))
+
+        # FAILED: SMTP raises on approval
+        _, (_, _, f_buttons) = await hold("f@example.com")
+        gid_f = f_buttons[0][0][1].split(":")[2]
+        def boom(m): raise ConnectionRefusedError("smtp down")
+        ch._smtp_send = boom
+        await app.process_update(tap(f"pg:send:{gid_f}", OWNER))
+        ch._smtp_send = lambda m: smtp.append(m)
+        n = notices()
+        ok("FAILED told once, leak-free, nothing sent", len(smtp) == 3 and len(n) == 1
+           and n[0].metadata["sendgate_state"] == "FAILED" and leak_free(n[0]) and "Nothing was sent" in n[0].content)
+
+        # EXPIRED: sweeper path, then a late tap
+        _, (mid_e, _, e_buttons) = await hold("e@example.com")
+        gid_e = e_buttons[0][0][1].split(":")[2]
+        t2[0] += sg.TTL_S + 1
+        g2.sweep(); await g2.flush()
+        n = notices()
+        ok("EXPIRED told once by the sweeper, leak-free", len(n) == 1 and n[0].metadata["sendgate_state"] == "EXPIRED"
+           and n[0].metadata["sendgate_id"] == gid_e and leak_free(n[0]))
+        await app.process_update(tap(f"pg:send:{gid_e}", OWNER))
+        ok("late tap on an expired mail sends nothing and tells nothing new", len(smtp) == 3 and notices() == [])
+
+        st = open(SF2, encoding="utf-8").read()
+        ok("status file shows all four end states", all(f"| {g} | {s_} |" in st for g, s_ in
+           ((gid, "SENT"), (gid_b, "CANCELLED"), (gid_f, "FAILED"), (gid_e, "EXPIRED"))))
+        ok("status file holds no recipient, subject or body", leak_free(type("M", (), {"content": st, "metadata": {}})()))
+        ok("the system notice is routed by nanobot to the telegram session (not a new one)",
+           n[0].session_key == f"telegram:{OWNER}" and n[0].chat_id.split(":", 1) == ["telegram", str(OWNER)])
         ok("still nothing gate-related reached the model", reached_model == ["hello"])
     asyncio.run(flow())
 

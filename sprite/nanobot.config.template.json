@@ -49,6 +49,7 @@
     "telegram": {
       "enabled": true,
       "token": "0:placeholder",
+      "sendToolHints": false,
       "mode": "webhook",
       "allowFrom": [
         "__OWNER__"

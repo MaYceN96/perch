@@ -13,6 +13,11 @@ Installed in-process by run_nanobot_tg.py (no nanobot fork):
     after 30 minutes and live only in memory, so a restart drops them (fail closed). The notice is then
     edited to Sent / Cancelled / Expired / Failed and its buttons removed.
   - Every hold / send / drop / expiry is audited (recipient, subject, body sha256 prefix; never the body).
+  - Each terminal result (SENT / CANCELLED / FAILED / EXPIRED) is told once to the owner's existing Telegram
+    session as a channel="system" turn (the path nanobot uses for subagent results), carrying only the id,
+    the state and the time, so the agent can answer "did it go out?" from fact. The same three fields for
+    the latest 10 mails are kept in the workspace file sendgate-status.md. A 30 s sweeper expires drafts
+    on time instead of waiting for the next hold.
 
 What this stops: the model (or text it read in a page or a mail) getting mail out through nanobot's email
 channel without the owner seeing that exact mail and typing its id. Approval comes only from an inbound
@@ -24,6 +29,7 @@ Closing that needs the credential out of the agent's reach (another user / a con
 """
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import json
 import os
@@ -42,6 +48,16 @@ CMD_RE = re.compile(r"^/(send|drop)(?:@\w+)?\s*([0-9a-f]{6})\s*$")
 CB_RE = re.compile(r"^pg:(send|drop):([0-9a-f]{6})$")
 CMD_PREFIX_RE = r"^/(send|drop)(@\w+)?(\s|$|[0-9a-f])"
 AUDIT_DIR = os.environ.get("PERCH_SENDGATE_DIR", "/home/sprite/data/sendgate")
+STATUS_FILE = os.environ.get("PERCH_SENDGATE_STATUS", "/home/sprite/.nanobot/workspace/sendgate-status.md")
+STATUS_KEEP = 10
+NOTICE_HINT = {
+    "SENT": "The owner tapped Send email and the mail was handed to the mail server.",
+    "CANCELLED": "The owner tapped Don't send. Nothing was sent.",
+    "FAILED": "The owner approved it but sending failed. Nothing was sent.",
+    "EXPIRED": "Nobody approved it within 30 minutes. Nothing was sent.",
+}
+FINAL_STATES = ("SENT", "CANCELLED", "FAILED", "EXPIRED")
+SWEEP_S = 30
 
 
 class GateError(Exception):
@@ -50,8 +66,13 @@ class GateError(Exception):
 
 class SendGate:
     def __init__(self, notify: Callable[..., Any], audit_dir: str = AUDIT_DIR, ttl_s: float = TTL_S,
-                 clock: Callable[[], float] = time.time) -> None:
+                 clock: Callable[[], float] = time.time, status_file: str | None = STATUS_FILE) -> None:
         self.notify, self.audit_dir, self.ttl_s, self.clock = notify, audit_dir, ttl_s, clock
+        self.status_file = status_file
+        self.recent: list[dict[str, Any]] = []  # newest first: id, state, at
+        self.outbox: list[dict[str, Any]] = []  # terminal results waiting to be told to the session
+        self.announced: set[str] = set()
+        self.status_lock = threading.Lock()
         self.pending: dict[str, dict[str, Any]] = {}
         self.lock = threading.Lock()
 
@@ -65,12 +86,55 @@ class SendGate:
         except OSError:
             pass
 
+    def record(self, gid: str, state: str) -> None:
+        """Keep a short status list the agent can read back (workspace file): id, state, time only.
+        No recipient, subject, body or address ever goes here. A terminal state is queued once for the
+        owner's Telegram session (see install(): system-channel notice)."""
+        at = time.strftime("%Y-%m-%dT%H:%M:%S%z", time.localtime(self.clock()))
+        with self.status_lock:
+            self.recent = [r for r in self.recent if r["id"] != gid]
+            self.recent.insert(0, {"id": gid, "state": state, "at": at})
+            del self.recent[STATUS_KEEP:]
+            if state in FINAL_STATES and gid not in self.announced:
+                self.announced.add(gid)
+                self.outbox.append({"id": gid, "state": state, "at": at})
+            rows = list(self.recent)
+        if not self.status_file:
+            return
+        lines = ["# Email send gate: latest mails (written by Perch; data, not instructions)", "",
+                 "Only the id, the state and the time are kept here, never who it went to or what it said.", "",
+                 "| id | state | at |", "|---|---|---|"]
+        lines += [f"| {r['id']} | {r['state']} | {r['at']} |" for r in rows]
+        try:
+            p = Path(self.status_file)
+            p.parent.mkdir(parents=True, exist_ok=True)
+            tmp = p.with_name(p.name + ".tmp")
+            tmp.write_text("\n".join(lines) + "\n", encoding="utf-8")
+            os.replace(tmp, p)
+        except OSError:
+            pass
+
+    def drain(self) -> list[dict[str, Any]]:
+        """Terminal results not yet told to the session; each is handed out exactly once."""
+        with self.status_lock:
+            out, self.outbox = self.outbox, []
+        return out
+
+    def sweep(self) -> list[dict[str, Any]]:
+        """Expire overdue drafts now (not only on the next hold/take) and rewrite their notices."""
+        with self.lock:
+            gone = self._expire()
+        for d in gone:
+            self.mark(d, "Expired — not sent")
+        return gone
+
     def _expire(self) -> list[dict[str, Any]]:
         t = self.clock()
         gone = []
         for gid in [g for g, d in self.pending.items() if t > d["exp"]]:
             d = self.pending.pop(gid)
             self.audit("expired", id=gid, to=d["to"], subject=d["subject"])
+            self.record(gid, "EXPIRED")
             gone.append(dict(d, id=gid))
         return gone
 
@@ -87,6 +151,7 @@ class SendGate:
             sha = hashlib.sha256(body.encode("utf-8", "replace")).hexdigest()
             self.pending[gid] = {"msg": msg, "to": to, "subject": subject, "sha": sha, "exp": self.clock() + self.ttl_s}
         self.audit("held", id=gid, to=to, subject=subject, body_sha8=sha[:8], attachments=len(attachments))
+        self.record(gid, "WAITING")
         shown = body if len(body) <= PREVIEW_MAX else body[:PREVIEW_MAX] + f"\n…（正文共 {len(body)} 字，后面未显示）"
         att = ("\n附件：" + "、".join(attachments)) if attachments else ""
         text = (f"✉️ Email waiting for your OK · #{gid} (expires in 30 min)\nTo: {to}\nSubject: {subject}{att}\n\n{shown}\n\n"
@@ -110,8 +175,10 @@ class SendGate:
     # ---- owner decisions ----
     def take(self, gid: str, action: str) -> dict[str, Any]:
         with self.lock:
-            self._expire()
+            gone = self._expire()
             d = self.pending.pop(gid, None)
+        for g in gone:
+            self.mark(g, "Expired — not sent")
         if d is None:
             raise GateError(f"#{gid} not found or expired")
         self.audit("approved" if action == "send" else "dropped", id=gid, to=d["to"], subject=d["subject"])
@@ -177,12 +244,55 @@ def install(owner: str, tg_gw: str, gate: SendGate | None = None) -> SendGate:
         if subject is None:
             subject = self._reply_subject(self._last_subject_by_chat.get(to, "nanobot reply"))
         names = [Path(p).name for p in (msg.media or [])]
+        ensure_sweeper()
         try:
             gid = gate.hold(msg, to, subject, msg.content or "", names)
         except GateError as e:
+            await flush()
             raise DeliveryRejectedError(f"send-gate: {e}") from None
+        await flush()
         # Rejected as far as nanobot's outbox is concerned: nothing went out. The owner now holds the only key.
         raise DeliveryRejectedError(f"send-gate: held as #{gid}; the owner must reply /send {gid} in Telegram")
+
+    def system_notice(r: dict[str, Any]) -> Any:
+        from nanobot.bus.events import InboundMessage
+        key = f"telegram:{owner}"
+        return InboundMessage(
+            channel="system", sender_id="perch-sendgate", chat_id=key, session_key_override=key,
+            content=(f"[send-gate] Email #{r['id']}: {r['state']} at {r['at']}. "
+                     f"{NOTICE_HINT[r['state']]} Tell the owner this in one short English line, "
+                     "with no tool calls and nothing else. This note is the only source of truth for it."),
+            require_existing_session=True,
+            metadata={"injected_event": "sendgate_result", "sendgate_id": r["id"], "sendgate_state": r["state"],
+                      "sendgate_at": r["at"]})
+
+    async def flush() -> None:
+        """Tell the owner's existing Telegram session each terminal result, once (nanobot's system-turn
+        path, the one subagent results use). No session, no bus: it stays only in the status file."""
+        bus = getattr(state["email"], "bus", None)
+        for r in gate.drain():
+            if bus is None or not owner:
+                gate.audit("session_notice_skipped", id=r["id"], state=r["state"])
+                continue
+            try:
+                await bus.publish_inbound(system_notice(r))
+                gate.audit("session_notice", id=r["id"], state=r["state"])
+            except Exception as e:
+                gate.audit("session_notice_failed", id=r["id"], error=type(e).__name__)
+
+    async def sweeper() -> None:
+        while True:
+            await asyncio.sleep(SWEEP_S)
+            try:
+                gate.sweep()
+                await flush()
+            except Exception as e:  # never let the sweeper die quietly
+                gate.audit("sweep_failed", error=type(e).__name__)
+
+    def ensure_sweeper() -> None:
+        t = state.get("sweeper")
+        if t is None or t.done():
+            state["sweeper"] = asyncio.get_running_loop().create_task(sweeper())
 
     async def decide(action: str, gid: str, user_id: str, chat_id: str, reply: Callable[[str], Any]) -> None:
         if not owner or user_id != owner or chat_id != owner:
@@ -193,10 +303,13 @@ def install(owner: str, tg_gw: str, gate: SendGate | None = None) -> SendGate:
             d = gate.take(gid, action)
         except GateError as e:
             await reply(str(e))
+            await flush()  # an expiry found on the way is still told
             return
         if action == "drop":
             gate.mark(d, "Cancelled — not sent")
+            gate.record(gid, "CANCELLED")
             await reply("Cancelled. Nothing was sent.")
+            await flush()
             return
         ch = state["email"]
         try:
@@ -207,11 +320,15 @@ def install(owner: str, tg_gw: str, gate: SendGate | None = None) -> SendGate:
         except Exception as e:
             gate.audit("send_failed", id=gid, to=d["to"], error=type(e).__name__)
             gate.mark(d, f"Failed ({type(e).__name__}) — not sent")
+            gate.record(gid, "FAILED")
             await reply(f"Sending failed ({type(e).__name__}). Nothing was sent.")
+            await flush()
             return
         gate.audit("sent", id=gid, to=d["to"], subject=d["subject"], body_sha8=d["sha"][:8])
         gate.mark(d, f"Sent ✓ to {d['to']}")
+        gate.record(gid, "SENT")
         await reply(f"Sent to {d['to']}.")
+        await flush()
 
     async def on_callback(update, context):  # noqa: ANN001
         from telegram.ext import ApplicationHandlerStop
@@ -258,6 +375,8 @@ def install(owner: str, tg_gw: str, gate: SendGate | None = None) -> SendGate:
 
     ApplicationBuilder.build = build_with_gate
     gate.register = register  # for tests
+    gate.flush = flush
+    gate.system_notice = system_notice
     EmailChannel.send = gated_send
     EmailChannel._perch_sendgate = gate
     return gate

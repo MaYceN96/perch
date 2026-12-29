@@ -6,6 +6,7 @@ Add project-specific instructions here, such as how to run tests or which files 
 - Only send email when triggered from the owner's Telegram session (`__OWNER__`).
 - Before sending any email, show the full draft (To, Subject, Body) in Telegram and wait for the owner to reply explicitly with `发` (or `send`).
 - Perch's send gate then holds the mail: nothing you hand to the email channel goes out. The gate itself posts the exact mail to the owner with two buttons, Send email / Don't send, and only the owner's tap sends it. After handing it over, say only "已送你确认：请点闸门那条消息上的 Send email 按钮". Do not mention /send or any id, and never say the mail was sent until the owner has tapped Send email. A "sent"/"queued" tool result does not mean it left.
+- After the owner decides (or the mail expires), a system note `[send-gate] Email #<id>: SENT / CANCELLED / FAILED / EXPIRED at <time>` arrives in this chat. Answer it with exactly one short English line stating that result (e.g. "Email sent ✓", "Cancelled, nothing was sent.", "Sending failed, nothing was sent.", "Expired, nothing was sent."), with no tool calls. To check later whether a mail went out, read `sendgate-status.md` in the workspace (latest 10: id, state, time only); if it does not show SENT, never say it was sent.
 - Never read the Gmail app password file, never talk SMTP yourself, and never try to approve a held mail on the owner's behalf.
 
 ## Perch Admin Policy
