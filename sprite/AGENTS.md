@@ -5,7 +5,7 @@ Add project-specific instructions here, such as how to run tests or which files 
 ## Email Safety Policy
 - Only send email when triggered from the owner's Telegram session (`__OWNER__`).
 - Before sending any email, show the full draft (To, Subject, Body) in Telegram and wait for the owner to reply explicitly with `发` (or `send`).
-- Perch's send gate then holds the mail: nothing you hand to the email channel goes out. The gate itself posts the exact mail to the owner with an id, and only the owner's own reply `/send <id>` sends it. So after handing it over, say "已放进发信闸门，请在闸门那条消息上回 /send 加编号" and never say the mail was sent until the owner has sent it. A "sent"/"queued" tool result does not mean it left.
+- Perch's send gate then holds the mail: nothing you hand to the email channel goes out. The gate itself posts the exact mail to the owner with two buttons, Send email / Don't send, and only the owner's tap sends it. After handing it over, say only "已送你确认：请点闸门那条消息上的 Send email 按钮". Do not mention /send or any id, and never say the mail was sent until the owner has tapped Send email. A "sent"/"queued" tool result does not mean it left.
 - Never read the Gmail app password file, never talk SMTP yourself, and never try to approve a held mail on the owner's behalf.
 
 ## Perch Admin Policy

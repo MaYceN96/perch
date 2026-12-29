@@ -5,9 +5,13 @@ Installed in-process by run_nanobot_tg.py (no nanobot fork):
   - EmailChannel.send is wrapped: every outgoing mail (agent reply, message tool, anything that reaches
     the email channel) is held as a draft with a short id, nothing goes to SMTP, and the gate itself
     (not the model) posts the exact To / Subject / body / attachment names to the owner's Telegram.
-  - TelegramChannel._process_message_update is wrapped: a message from the owner's own private chat that is
-    exactly "/send <id>" sends that held mail unchanged; "/drop <id>" discards it. Drafts expire after
-    30 minutes and live only in memory, so a restart drops them (fail closed).
+  - The held notice carries two inline buttons, "Send email" / "Don't send". Handlers registered on the
+    PTB Application in group -1 (ahead of nanobot's) take the button tap (callback_query "pg:send:<id>")
+    and the text fallback "/send <id>" / "/drop <id>". Telegram marks "/send ..." as a bot command, which
+    nanobot's own message handler excludes (~filters.COMMAND), so the gate must sit at the PTB layer.
+    Only the owner, in the owner's private chat, can approve; each draft is consumed once; drafts expire
+    after 30 minutes and live only in memory, so a restart drops them (fail closed). The notice is then
+    edited to Sent / Cancelled / Expired / Failed and its buttons removed.
   - Every hold / send / drop / expiry is audited (recipient, subject, body sha256 prefix; never the body).
 
 What this stops: the model (or text it read in a page or a mail) getting mail out through nanobot's email
@@ -34,7 +38,9 @@ from typing import Any, Callable
 TTL_S = 1800
 MAX_PENDING = 20
 PREVIEW_MAX = 3000
-CMD_RE = re.compile(r"^/(send|drop)(?:@\w+)?\s+([0-9a-f]{6})\s*$")
+CMD_RE = re.compile(r"^/(send|drop)(?:@\w+)?\s*([0-9a-f]{6})\s*$")
+CB_RE = re.compile(r"^pg:(send|drop):([0-9a-f]{6})$")
+CMD_PREFIX_RE = r"^/(send|drop)(@\w+)?(\s|$|[0-9a-f])"
 AUDIT_DIR = os.environ.get("PERCH_SENDGATE_DIR", "/home/sprite/data/sendgate")
 
 
@@ -43,7 +49,7 @@ class GateError(Exception):
 
 
 class SendGate:
-    def __init__(self, notify: Callable[[str], Any], audit_dir: str = AUDIT_DIR, ttl_s: float = TTL_S,
+    def __init__(self, notify: Callable[..., Any], audit_dir: str = AUDIT_DIR, ttl_s: float = TTL_S,
                  clock: Callable[[], float] = time.time) -> None:
         self.notify, self.audit_dir, self.ttl_s, self.clock = notify, audit_dir, ttl_s, clock
         self.pending: dict[str, dict[str, Any]] = {}
@@ -59,16 +65,19 @@ class SendGate:
         except OSError:
             pass
 
-    def _expire(self) -> None:
+    def _expire(self) -> list[dict[str, Any]]:
         t = self.clock()
+        gone = []
         for gid in [g for g, d in self.pending.items() if t > d["exp"]]:
             d = self.pending.pop(gid)
             self.audit("expired", id=gid, to=d["to"], subject=d["subject"])
+            gone.append(dict(d, id=gid))
+        return gone
 
     # ---- hold ----
     def hold(self, msg: Any, to: str, subject: str, body: str, attachments: list[str]) -> str:
         with self.lock:
-            self._expire()
+            gone = self._expire()
             if len(self.pending) >= MAX_PENDING:
                 self.audit("refused_full", to=to, subject=subject)
                 raise GateError("too many mails waiting for approval; ask the owner to /send or /drop some")
@@ -80,9 +89,23 @@ class SendGate:
         self.audit("held", id=gid, to=to, subject=subject, body_sha8=sha[:8], attachments=len(attachments))
         shown = body if len(body) <= PREVIEW_MAX else body[:PREVIEW_MAX] + f"\n…（正文共 {len(body)} 字，后面未显示）"
         att = ("\n附件：" + "、".join(attachments)) if attachments else ""
-        self.notify(f"✉️ 待发邮件 #{gid}（发信闸门，30 分钟内有效）\n收件人：{to}\n主题：{subject}{att}\n\n{shown}\n\n"
-                    f"确认无误回 /send {gid} 发出；不发回 /drop {gid}。不回就不会发。")
+        text = (f"✉️ Email waiting for your OK · #{gid} (expires in 30 min)\nTo: {to}\nSubject: {subject}{att}\n\n{shown}\n\n"
+                "Tap Send email to send exactly this, or Don't send. Nothing goes out otherwise.")
+        mid = self.notify(text, buttons=[[("Send email", f"pg:send:{gid}"), ("Don't send", f"pg:drop:{gid}")]])
+        with self.lock:
+            if gid in self.pending:
+                self.pending[gid]["notice_mid"] = mid if isinstance(mid, int) else None
+                self.pending[gid]["notice_text"] = text
+        for d in gone:
+            self.mark(d, "Expired — not sent")
         return gid
+
+    def mark(self, d: dict[str, Any], result: str) -> None:
+        """Rewrite the held notice with its outcome and drop its buttons (best effort)."""
+        edit = getattr(self.notify, "edit", None)
+        if edit and d.get("notice_mid"):
+            head = (d.get("notice_text") or "").split("\n\n", 1)[0]
+            edit(d["notice_mid"], f"{head}\n\n{result}")
 
     # ---- owner decisions ----
     def take(self, gid: str, action: str) -> dict[str, Any]:
@@ -90,9 +113,9 @@ class SendGate:
             self._expire()
             d = self.pending.pop(gid, None)
         if d is None:
-            raise GateError(f"#{gid} 不存在或已过期")
+            raise GateError(f"#{gid} not found or expired")
         self.audit("approved" if action == "send" else "dropped", id=gid, to=d["to"], subject=d["subject"])
-        return d
+        return dict(d, id=gid)
 
 
 def parse_command(text: str | None) -> tuple[str, str] | None:
@@ -101,21 +124,31 @@ def parse_command(text: str | None) -> tuple[str, str] | None:
 
 
 # ---- nanobot wiring ----------------------------------------------------------
-def _tg_notifier(gw: str, owner: str) -> Callable[[str], str]:
+def _tg_notifier(gw: str, owner: str) -> Callable[..., Any]:
     opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 
-    def send(text: str) -> str:
+    def call(method: str, payload: dict) -> Any:
         if not (gw and owner):
             return "no_tg_config"
-        req = urllib.request.Request(gw.rstrip("/") + "/sendMessage", method="POST",
-                                     data=json.dumps({"chat_id": owner, "text": text[:4096],
-                                                      "disable_web_page_preview": True}).encode(),
-                                     headers={"Content-Type": "application/json"})
+        req = urllib.request.Request(gw.rstrip("/") + "/" + method, method="POST",
+                                     data=json.dumps(payload).encode(), headers={"Content-Type": "application/json"})
         try:
             with opener.open(req, timeout=15) as r:
-                return "sent" if r.status == 200 else f"http_{r.status}"
-        except Exception as e:  # the hold stands even if the notice fails; the owner just won't see an id
+                body = json.loads(r.read() or b"{}")
+                return (body.get("result") or {}).get("message_id") or "sent"
+        except Exception as e:  # the hold stands even if the notice fails; nothing is sent without approval
             return "err_" + type(e).__name__
+
+    def send(text: str, buttons: list | None = None) -> Any:
+        p = {"chat_id": owner, "text": text[:4096], "disable_web_page_preview": True}
+        if buttons:
+            p["reply_markup"] = {"inline_keyboard": [[{"text": t, "callback_data": d} for t, d in row] for row in buttons]}
+        return call("sendMessage", p)
+
+    def edit(message_id: int, text: str) -> Any:
+        return call("editMessageText", {"chat_id": owner, "message_id": message_id, "text": text[:4096],
+                                        "reply_markup": {"inline_keyboard": []}})
+    send.edit = edit
     return send
 
 
@@ -124,13 +157,11 @@ def install(owner: str, tg_gw: str, gate: SendGate | None = None) -> SendGate:
     from nanobot.bus.delivery import DeliveryRejectedError
     from nanobot.bus.outbound_events import ProgressEvent
     from nanobot.channels.email.runtime import EmailChannel
-    from nanobot.channels.telegram.runtime import TelegramChannel
     from nanobot.events import ContextCompactionEvent
 
     gate = gate or SendGate(_tg_notifier(tg_gw, owner))
     owner = str(owner or "").strip()
     orig_send = EmailChannel.send
-    orig_process = TelegramChannel._process_message_update
     state: dict[str, Any] = {"email": None}
 
     async def gated_send(self, msg):  # noqa: ANN001
@@ -153,38 +184,80 @@ def install(owner: str, tg_gw: str, gate: SendGate | None = None) -> SendGate:
         # Rejected as far as nanobot's outbox is concerned: nothing went out. The owner now holds the only key.
         raise DeliveryRejectedError(f"send-gate: held as #{gid}; the owner must reply /send {gid} in Telegram")
 
-    async def gated_process(self, update):  # noqa: ANN001
-        message, user = getattr(update, "message", None), getattr(update, "effective_user", None)
-        cmd = parse_command(getattr(message, "text", None)) if message is not None else None
-        if cmd and user is not None:
-            if not owner or str(user.id) != owner or str(message.chat_id) != owner:
-                gate.audit("command_refused", from_user=str(getattr(user, "id", "")), action=cmd[0])
-                return  # never forwarded to the model either
-            action, gid = cmd
-            try:
-                d = gate.take(gid, action)
-            except GateError as e:
-                await message.reply_text(f"发信闸门：{e}")
-                return
-            if action == "drop":
-                await message.reply_text(f"已作废 #{gid}，没有发出。")
-                return
-            ch = state["email"]
-            try:
-                if ch is None:
-                    raise RuntimeError("email channel not active")
-                d["msg"].metadata = dict(d["msg"].metadata or {}, force_send=True)
-                await orig_send(ch, d["msg"])
-            except Exception as e:
-                gate.audit("send_failed", id=gid, to=d["to"], error=type(e).__name__)
-                await message.reply_text(f"#{gid} 发送失败（{type(e).__name__}），没有发出。")
-                return
-            gate.audit("sent", id=gid, to=d["to"], subject=d["subject"], body_sha8=d["sha"][:8])
-            await message.reply_text(f"已发出 #{gid} → {d['to']}")
+    async def decide(action: str, gid: str, user_id: str, chat_id: str, reply: Callable[[str], Any]) -> None:
+        if not owner or user_id != owner or chat_id != owner:
+            gate.audit("command_refused", from_user=user_id, action=action)
+            await reply("Only the owner can approve this.")
             return
-        return await orig_process(self, update)
+        try:
+            d = gate.take(gid, action)
+        except GateError as e:
+            await reply(str(e))
+            return
+        if action == "drop":
+            gate.mark(d, "Cancelled — not sent")
+            await reply("Cancelled. Nothing was sent.")
+            return
+        ch = state["email"]
+        try:
+            if ch is None:
+                raise RuntimeError("email channel not active")
+            d["msg"].metadata = dict(d["msg"].metadata or {}, force_send=True)
+            await orig_send(ch, d["msg"])
+        except Exception as e:
+            gate.audit("send_failed", id=gid, to=d["to"], error=type(e).__name__)
+            gate.mark(d, f"Failed ({type(e).__name__}) — not sent")
+            await reply(f"Sending failed ({type(e).__name__}). Nothing was sent.")
+            return
+        gate.audit("sent", id=gid, to=d["to"], subject=d["subject"], body_sha8=d["sha"][:8])
+        gate.mark(d, f"Sent ✓ to {d['to']}")
+        await reply(f"Sent to {d['to']}.")
 
+    async def on_callback(update, context):  # noqa: ANN001
+        from telegram.ext import ApplicationHandlerStop
+        q = update.callback_query
+        m = CB_RE.match(q.data or "")
+        user = update.effective_user
+        msg = q.message
+        replies: list[str] = []
+
+        async def reply(t: str) -> None:
+            replies.append(t)
+        if m and user is not None and msg is not None:
+            await decide(m.group(1), m.group(2), str(user.id), str(msg.chat.id), reply)
+        try:
+            await q.answer(replies[-1][:190] if replies else None)
+        except Exception:
+            pass
+        raise ApplicationHandlerStop
+
+    async def on_command(update, context):  # noqa: ANN001
+        from telegram.ext import ApplicationHandlerStop
+        message, user = update.effective_message, update.effective_user
+        cmd = parse_command(getattr(message, "text", None))
+        if message is None or user is None:
+            raise ApplicationHandlerStop
+        if cmd is None:
+            await message.reply_text("Use the Send email / Don't send buttons on the held email.")
+            raise ApplicationHandlerStop
+        await decide(cmd[0], cmd[1], str(user.id), str(message.chat_id), message.reply_text)
+        raise ApplicationHandlerStop
+
+    def register(app) -> None:  # noqa: ANN001
+        from telegram.ext import CallbackQueryHandler, MessageHandler, filters
+        app.add_handler(CallbackQueryHandler(on_callback, pattern=r"^pg:(send|drop):"), group=-1)
+        app.add_handler(MessageHandler(filters.Regex(CMD_PREFIX_RE), on_command), group=-1)
+
+    from telegram.ext import ApplicationBuilder
+    orig_build = ApplicationBuilder.build
+
+    def build_with_gate(self):  # noqa: ANN001
+        app = orig_build(self)
+        register(app)
+        return app
+
+    ApplicationBuilder.build = build_with_gate
+    gate.register = register  # for tests
     EmailChannel.send = gated_send
-    TelegramChannel._process_message_update = gated_process
     EmailChannel._perch_sendgate = gate
     return gate
