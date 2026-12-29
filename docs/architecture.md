@@ -25,4 +25,5 @@
 
 - `perch-browser` is a stdio MCP server (`sprite/perch_browser.py`, 11 tools: open/snapshot/click/click_at/type/press/scroll/wait_for/screenshot/tabs/mode) registered as `tools.mcpServers.browser`, only when deployed with `--browser`.
 - One lazily-started Chromium shares a persistent profile on the Sprite's disk (`~/data/browser/profile`); headed mode uses Xvfb. Every action returns a receipt with `error_code`/`retry`; stale refs, blocked pages and human checks stop the action instead of guessing or bypassing.
+- `perch-mail` is a stdio MCP server (`sprite/perch_mail.py`, 4 read-only tools: folders/recent/search/read) registered as `tools.mcpServers.mail`, only when deployed with `--email`. nanobot's email channel only turns new mail from an allowed sender into a chat turn (and ignores mail from the bot's own address); these tools let the agent look into the mailbox on the owner's request, over IMAP with EXAMINE and BODY.PEEK only.
 - The browser holds no API key; screenshots stay as local files and are returned by path.

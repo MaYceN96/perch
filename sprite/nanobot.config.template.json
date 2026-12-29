@@ -42,6 +42,16 @@
           "PERCH_BROWSER_SHOTS": "/home/sprite/data/browser/shots"
         },
         "toolTimeout": 45
+      },
+      "mail": {
+        "command": "/home/sprite/app/venv/bin/python",
+        "args": ["/home/sprite/app/perch_mail.py"],
+        "env": {
+          "PERCH_MAIL_ADDR_FILE": "/home/sprite/app/.gmail_addr",
+          "PERCH_MAIL_PW_FILE": "/home/sprite/app/.gmail_app_password",
+          "PERCH_MAIL_AUDIT_DIR": "/home/sprite/data/mail"
+        },
+        "toolTimeout": 30
       }
     }
   },

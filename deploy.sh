@@ -94,7 +94,16 @@ cfg.setdefault('channels', {})['email'] = json.loads(tpl)
 json.dump(cfg, open(cfg_p, 'w'), indent=2)
 PY
 sprite-env services restart tg"
+  X "cd /home/sprite/app && venv/bin/python tests/test_perch_mail.py | tail -1"
   echo "email channel on: IMAP/SMTP via Gmail; outgoing mail is always shown to you as a Telegram draft first"
+  echo "mail tools on: mcpServers.mail (read-only: folders / recent / search / read; never sends, never marks read)"
+else
+  # no mailbox configured: drop the read-only mail tools so they are not offered
+  X "cd /home/sprite/app && venv/bin/python - <<'PY'
+import json, os
+p = os.path.expanduser('~/.nanobot/config.json'); c = json.load(open(p))
+c.get('tools', {}).get('mcpServers', {}).pop('mail', None); json.dump(c, open(p, 'w'), indent=2)
+PY"
 fi
 
 if [ -n "$WITH_BROWSER" ]; then
