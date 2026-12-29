@@ -39,17 +39,17 @@ import perch_memory as pm  # noqa: E402
 STATE = os.environ.get("PERCH_PATROL_STATE", "/home/sprite/data/memory/patrol.json")
 TZ = ZoneInfo(os.environ.get("PERCH_TZ", "Asia/Shanghai"))
 STALE = float(os.environ.get("PERCH_STALE_DAYS", "3"))
-LABELS = (("overdue", "已逾期"), ("due_today", "今天到期"), ("blocked", "卡住了"), ("stale", "好几天没动"))
+LABELS = (("overdue", "Overdue"), ("due_today", "Due today"), ("blocked", "Blocked"), ("stale", "Untouched for days"))
 
 
 def compose(report: dict) -> str:
-    lines = ["[巡查] 有几件事需要你看一下："]
+    lines = ["[Patrol] A few tasks need your attention:"]
     for key, label in LABELS:
         for t in report[key][:5]:
-            due = f"（{t['due']}）" if t["due"] else ""
-            note = f"：{t['notes'][:60]}" if key == "blocked" and t["notes"] else ""
+            due = f" (due {t['due']})" if t["due"] else ""
+            note = f": {t['notes'][:60]}" if key == "blocked" and t["notes"] else ""
             lines.append(f"• {label} T{t['id']} {t['title']}{due}{note}")
-    lines.append("回我“T编号 做完了 / 推迟到某天 / 不做了”，我来更新任务板。")
+    lines.append("Reply with the task number, e.g. \"T3 done\", \"T2 move to 12-31\" or \"T5 drop\", and I'll update the task board.")
     return "\n".join(lines)
 
 

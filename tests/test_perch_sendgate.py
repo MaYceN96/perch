@@ -87,6 +87,16 @@ try:
 except sg.GateError:
     ok("pending cap", True)
 
+# the fixed line the agent says after handing a mail to the gate is shown to the owner: English
+import re as _re
+_ag = os.path.join(APP, "AGENTS.md")
+if os.path.exists(_ag):
+    _m = _re.search(r'After handing it over, say only "([^"]+)"', open(_ag, encoding="utf-8").read())
+    ok("AGENTS: post-gate reply is the English fixed line", bool(_m) and not _re.search(r"[\u3400-\u9fff]", _m.group(1))
+       and "Send email" in _m.group(1))
+else:
+    print("SKIP AGENTS check (no AGENTS.md next to the code)")
+
 # ---- wired into nanobot + a real PTB Application ----
 try:
     from nanobot.channels.email.runtime import EmailChannel

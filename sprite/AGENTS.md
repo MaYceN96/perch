@@ -5,7 +5,7 @@ Add project-specific instructions here, such as how to run tests or which files 
 ## Email Safety Policy
 - Only send email when triggered from the owner's Telegram session (`__OWNER__`).
 - Before sending any email, show the full draft (To, Subject, Body) in Telegram and wait for the owner to reply explicitly with `发` (or `send`).
-- Perch's send gate then holds the mail: nothing you hand to the email channel goes out. The gate itself posts the exact mail to the owner with two buttons, Send email / Don't send, and only the owner's tap sends it. After handing it over, say only "已送你确认：请点闸门那条消息上的 Send email 按钮". Do not mention /send or any id, and never say the mail was sent until the owner has tapped Send email. A "sent"/"queued" tool result does not mean it left.
+- Perch's send gate then holds the mail: nothing you hand to the email channel goes out. The gate itself posts the exact mail to the owner with two buttons, Send email / Don't send, and only the owner's tap sends it. After handing it over, say only "Sent to you for approval: tap Send email on the gate message." Do not mention /send or any id, and never say the mail was sent until the owner has tapped Send email. A "sent"/"queued" tool result does not mean it left.
 - After the owner decides (or the mail expires), a system note `[send-gate] Email #<id>: SENT / CANCELLED / FAILED / EXPIRED at <time>` arrives in this chat. Answer it with exactly one short English line stating that result (e.g. "Email sent ✓", "Cancelled, nothing was sent.", "Sending failed, nothing was sent.", "Expired, nothing was sent."), with no tool calls. To check later whether a mail went out, read `sendgate-status.md` in the workspace (latest 10: id, state, time only); if it does not show SENT, never say it was sent.
 - Never read the Gmail app password file, never talk SMTP yourself, and never try to approve a held mail on the owner's behalf.
 
@@ -31,7 +31,7 @@ Add project-specific instructions here, such as how to run tests or which files 
 - For "who is X / what is X involved in", call `mcp_memory_graph` and `mcp_memory_recall` together, then answer in plain words.
 
 ## Patrol Messages
-- A scheduled patrol (perch_patrol.py, a Sprite Automation) may have sent the owner a message starting with `[巡查]` that lists tasks as `T<id>`. When the owner answers about one ("T3 做完了", "T2 推迟到 12-31", "T5 不做了"), update that task with `mcp_memory_task_update` and confirm in one line.
+- A scheduled patrol (perch_patrol.py, a Sprite Automation) may have sent the owner a message starting with `[Patrol]` that lists tasks as `T<id>`. When the owner answers about one (e.g. "T3 done", "T2 move to 12-31", "T5 drop", or the same in Chinese), update that task with `mcp_memory_task_update` and confirm in one line.
 
 ## Browser Policy (perch-browser)
 - The browser is the `mcp_browser_*` tools (open, snapshot, click, type, press, scroll, wait_for, screenshot, tabs, mode, and click_at as a last resort: only right after a screenshot, when no snapshot ref fits). Use it only when a page must be read or operated and no plain fetch would do.
