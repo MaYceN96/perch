@@ -12,7 +12,8 @@
 
 ## 1. What you get / 你会得到
 - Telegram bot only you can talk to (owner ID allow-list) · 只认你一个人的 TG bot
-- Long memory: 270k-token context, full summary when it fills or after 15 idle minutes · 27 万上下文，满了或空闲 15 分钟自动全量摘要
+- Memory compression & single-thread context tuning: a 270k-token context window by default (`CONTEXT_WINDOW=270000` in the `deploy.sh` defaults, substituted into the `__CTX__` placeholder in `sprite/nanobot.config.template.json` at deploy time), with resident long-term memory items mirrored into MEMORY.md, which nanobot loads into every conversation · 默认 27 万上下文（deploy.sh 默认值 `CONTEXT_WINDOW=270000`，部署时替换进模板的 `__CTX__`），常驻长期记忆镜像进 MEMORY.md、每轮对话都会读入
+  - Note: the 15 idle minutes full-summary behavior is not configured in this repo's template files; it relies on the base nanobot runtime if enabled there. · 注：空闲 15 分钟全量摘要不在本仓模板里配置，取决于底层 nanobot 运行时是否开启
 - Push: any agent can `perch-push question T-12 "need a decision"` → it lands in your Telegram · 其他 agent 一行命令推送到你 TG
 - Optional email (IMAP/SMTP) behind a send gate: a mail leaves only after you tap Send email on the exact mail in Telegram · 可选邮箱，有发信闸门：你在 TG 里对那封原文点 Send email 才会发出
 
@@ -72,7 +73,7 @@ Run `./deploy.sh --email` (or set `GMAIL_ADDR` and `GMAIL_APP_PASSWORD` in your 
 - Send gate (email): 24 tests against nanobot 0.5.1's real channel classes; a from-scratch `--email` run with a dummy password showed the gate on, no gate when email is off, refusal to start when the owner is unknown, and no sending from the CLI. Not yet verified: a real Send email tap from Telegram to a real mailbox. (The first live try showed that a typed `/send <id>` never reached the gate — Telegram marks it as a bot command, which nanobot's message handler skips; the gate now sits on the Telegram application itself and the tests drive real updates through it.)
 
 - Mail reading (`--email`, perch_mail.py): 54 tests drive the real `imaplib` client against a local IMAP server that records every command — list / search (Gmail syntax and Chinese words) / read, HTML to text, attachments by name only, and proof that only EXAMINE and BODY.PEEK reads ever reach the server. Not yet verified: a live Gmail mailbox.
-- Push into the session (perch_pushbridge.py, push v0.3.3): a verified push now also reaches Perch's own Telegram session as a system event, so the agent reads it in its conversation. 22 bridge tests on nanobot 0.5.1's real bus and `TelegramChannel.start`, and push + shim 45 (spool written only after verification, 0600, cap, switch-off, session-only mode). Not yet verified: a live push read by the model in a live chat.
+- Push-to-session bridge (perch_pushbridge.py, push v0.3.3): verified pushes are delivered into Perch's main Telegram session as channel="system" turns; in the demo video Perch receives the wawan2 push in-session, reasons over it, and creates tasks from it. 22 bridge tests on nanobot 0.5.1's real bus and `TelegramChannel.start`, and push + shim 45 (spool written only after verification, 0600, cap, switch-off, session-only mode).
 
 ## 11. Known limits / 已知限制
 - Fly Free plan: 3 Sprites per org. Sprites run in `iad` only.
