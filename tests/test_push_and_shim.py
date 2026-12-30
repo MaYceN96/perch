@@ -197,6 +197,8 @@ pages += [ps.confirm_get(tok3)[1], ps.confirm_get("nope")[1], ps.confirm_post(to
 ok("Telegram confirmation notice is English and names the fingerprint", tg_texts and not any(CJK.search(t) for t in tg_texts)
    and "Fingerprint" in tg_texts[-1] and "Confirm" in tg_texts[-1])
 ok("all enroll/confirm pages are English (no CJK)", all(not CJK.search(pg) for pg in pages))
+ok("pages declare English and opt out of browser auto-translation", all('lang="en"' in pg and 'translate="no"' in pg
+   and 'content="notranslate"' in pg for pg in pages))
 ok("confirm page explains what confirming grants and has an English button",
    "Confirm this agent" in ps.confirm_get(tok3)[1] or "Confirm this agent" in pages[5])
 ok("private-key refusal is explained in English", "PRIVATE key" in pages[2])

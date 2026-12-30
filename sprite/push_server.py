@@ -223,7 +223,9 @@ def enroll_message(name, url):
             "with your key. The owner can revoke your access at any time.\n\n"
             f"Enrollment link (single use):\n{url}")
 
-PAGE = """<!doctype html><meta charset=utf-8><meta name=viewport content="width=device-width"><title>Perch enrollment</title>
+# lang="en" + notranslate: browsers set to another language (e.g. Chrome or the Telegram in-app browser on a
+# Chinese phone) otherwise machine-translate these English pages on screen, which is what a viewer then sees.
+PAGE = """<!doctype html><html lang="en" translate="no"><meta charset=utf-8><meta name="google" content="notranslate"><meta name=viewport content="width=device-width"><title>Perch enrollment</title>
 <body style="font-family:sans-serif;max-width:560px;margin:40px auto;padding:0 16px">{body}</body>"""
 def form(name, code, msg=""):
     return PAGE.format(body=f"""<h2>Enroll agent: {html.escape(name)}</h2><p>{msg}</p>
